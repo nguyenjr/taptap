@@ -1,5 +1,6 @@
 use crate::overlay_state::{Command, OverlayState};
 use crate::platform::{Effect, Event, Hotkey, MenuAction, NotifyKind, Platform};
+use crate::settings::HotkeyMap;
 use std::sync::Arc;
 
 pub struct App {
@@ -36,7 +37,7 @@ impl App {
         match event {
             Event::Start => {
                 platform.emit(Effect::LoadSettings);
-                platform.emit(Effect::RegisterHotkeys);
+                platform.emit(Effect::RegisterHotkeys(HotkeyMap::default()));
                 platform.emit(Effect::InstallMouseHook);
                 platform.emit(Effect::HideSystemCursors);
                 platform.emit(Effect::StartRenderThread);
@@ -61,6 +62,10 @@ impl App {
                     MenuAction::SetHand(style) => Command::SetHand(style),
                     MenuAction::SetSound(preset) => Command::SetSound(preset),
                     MenuAction::SetVolume(volume) => Command::SetVolume(volume),
+                    MenuAction::OpenSettings => {
+                        self.handle(Event::OpenSettings, platform);
+                        return;
+                    }
                     MenuAction::Quit => Command::Quit,
                 };
                 self.command(command, platform);
@@ -69,7 +74,15 @@ impl App {
             Event::SettingsLoaded(settings) => {
                 self.state.apply(Command::SettingsLoaded(settings));
                 platform.emit(Effect::StateChanged);
+                platform.emit(Effect::RegisterHotkeys(settings.hotkeys));
             }
+            Event::SettingsChanged(settings) => {
+                self.state.apply(Command::SettingsLoaded(settings));
+                platform.emit(Effect::StateChanged);
+                platform.emit(Effect::SaveSettings(settings));
+                platform.emit(Effect::RegisterHotkeys(settings.hotkeys));
+            }
+            Event::OpenSettings => platform.emit(Effect::OpenSettings),
             Event::SettingsLoadFailed(message) | Event::SettingsSaveFailed(message) => {
                 self.report_failure(message, platform);
             }
@@ -144,7 +157,7 @@ mod tests {
     use crate::platform::{
         Effect, Event, FakePlatform, Hotkey, MenuAction, MouseButtonEvent, NotifyKind,
     };
-    use crate::settings::{Settings, SoundPreset};
+    use crate::settings::{HotkeyMap, Settings, SoundPreset};
     use std::sync::Arc;
 
     fn run(events: Vec<Event>) -> (App, Vec<Effect>) {
@@ -161,7 +174,7 @@ mod tests {
             effects,
             vec![
                 Effect::LoadSettings,
-                Effect::RegisterHotkeys,
+                Effect::RegisterHotkeys(HotkeyMap::default()),
                 Effect::InstallMouseHook,
                 Effect::HideSystemCursors,
                 Effect::StartRenderThread,
@@ -188,6 +201,7 @@ mod tests {
                 hand_style: HandStyle::GINGERBREAD,
                 sound: SoundPreset::Bell,
                 volume: 25,
+                ..Default::default()
             }),
             &mut platform,
         );
@@ -195,7 +209,13 @@ mod tests {
         assert_eq!(app.state().hand_style, HandStyle::GINGERBREAD);
         assert_eq!(app.state().sound, SoundPreset::Bell);
         assert_eq!(app.state().volume, 25);
-        assert_eq!(platform.effects, vec![Effect::StateChanged]);
+        assert_eq!(
+            platform.effects,
+            vec![
+                Effect::StateChanged,
+                Effect::RegisterHotkeys(HotkeyMap::default())
+            ]
+        );
     }
 
     #[test]
@@ -428,6 +448,30 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn settings_changes_apply_persist_and_reregister() {
+        let mut platform = FakePlatform::new(vec![]);
+        let mut app = App::new(Arc::new(OverlayState::new()));
+        let draft = Settings {
+            scale_pct: 135,
+            ..Default::default()
+        };
+        app.handle(Event::SettingsChanged(draft), &mut platform);
+        assert_eq!(app.state().scale_pct, 135);
+        assert!(platform.effects.contains(&Effect::SaveSettings(draft)));
+        assert!(platform
+            .effects
+            .contains(&Effect::RegisterHotkeys(HotkeyMap::default())));
+    }
+
+    #[test]
+    fn open_settings_reaches_the_platform() {
+        let mut platform = FakePlatform::new(vec![]);
+        let mut app = App::new(Arc::new(OverlayState::new()));
+        app.handle(Event::OpenSettings, &mut platform);
+        assert_eq!(platform.effects, vec![Effect::OpenSettings]);
     }
 
     #[test]

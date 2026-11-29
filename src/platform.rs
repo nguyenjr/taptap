@@ -1,5 +1,5 @@
 use crate::hand_art::HandStyle;
-use crate::settings::{Settings, SoundPreset};
+use crate::settings::{HotkeyMap, Settings, SoundPreset};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hotkey {
@@ -20,6 +20,7 @@ pub enum MenuAction {
     SetHand(HandStyle),
     SetSound(SoundPreset),
     SetVolume(u8),
+    OpenSettings,
     Quit,
 }
 
@@ -46,6 +47,8 @@ pub enum Event {
     StartupFailed(Vec<String>),
     MessageLoopFailed,
     SettingsLoaded(Settings),
+    SettingsChanged(Settings),
+    OpenSettings,
     SettingsLoadFailed(String),
     SettingsSaveFailed(String),
     Shutdown,
@@ -54,7 +57,7 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     InstallMouseHook,
-    RegisterHotkeys,
+    RegisterHotkeys(HotkeyMap),
     RemoveMouseHook,
     StartRenderThread,
     StopRenderThread,
@@ -65,6 +68,7 @@ pub enum Effect {
     Notify { kind: NotifyKind, text: String },
     LoadSettings,
     SaveSettings(Settings),
+    OpenSettings,
 }
 
 pub trait Platform {

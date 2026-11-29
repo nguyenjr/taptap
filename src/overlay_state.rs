@@ -1,5 +1,5 @@
 use crate::hand_art::HandStyle;
-use crate::settings::{Settings, SoundPreset};
+use crate::settings::{HotkeyMap, Settings, SoundPreset};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Mutex;
@@ -12,6 +12,7 @@ pub struct OverlayStateSnapshot {
     pub hand_style: HandStyle,
     pub sound: SoundPreset,
     pub volume: u8,
+    pub hotkeys: HotkeyMap,
 }
 
 impl Default for OverlayStateSnapshot {
@@ -23,6 +24,7 @@ impl Default for OverlayStateSnapshot {
             hand_style: HandStyle::default(),
             sound: SoundPreset::Wood,
             volume: 100,
+            hotkeys: HotkeyMap::default(),
         }
     }
 }
@@ -54,6 +56,7 @@ pub struct OverlayState {
     hand_style: AtomicU8,
     sound: AtomicU8,
     volume: AtomicU8,
+    hotkeys: Mutex<HotkeyMap>,
     seen_failures: Mutex<HashSet<String>>,
 }
 
@@ -73,6 +76,7 @@ impl OverlayState {
             hand_style: AtomicU8::new(defaults.hand_style.as_u8()),
             sound: AtomicU8::new(defaults.sound.as_u8()),
             volume: AtomicU8::new(defaults.volume),
+            hotkeys: Mutex::new(defaults.hotkeys),
             seen_failures: Mutex::new(HashSet::new()),
         }
     }
@@ -93,6 +97,10 @@ impl OverlayState {
             hand_style: HandStyle::from_index(self.hand_style.load(Ordering::SeqCst)),
             sound: SoundPreset::from_u8(self.sound.load(Ordering::SeqCst)),
             volume: self.volume.load(Ordering::SeqCst),
+            hotkeys: *self
+                .hotkeys
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
         }
     }
 
@@ -107,6 +115,7 @@ impl OverlayState {
             hand_style: snapshot.hand_style,
             sound: snapshot.sound,
             volume: snapshot.volume,
+            hotkeys: snapshot.hotkeys,
         }
     }
 
@@ -144,6 +153,10 @@ impl OverlayState {
                 self.sound.store(settings.sound.as_u8(), Ordering::SeqCst);
                 self.volume
                     .store(settings.volume.clamp(0, 100), Ordering::SeqCst);
+                *self
+                    .hotkeys
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = settings.hotkeys;
             }
             Command::Quit => {}
         }
@@ -154,7 +167,7 @@ impl OverlayState {
 mod tests {
     use super::{Command, OverlayState, OverlayStateSnapshot};
     use crate::hand_art::HandStyle;
-    use crate::settings::{Settings, SoundPreset};
+    use crate::settings::{HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_ALT};
 
     fn apply(commands: &[Command]) -> OverlayStateSnapshot {
         let state = OverlayState::new();
@@ -162,6 +175,22 @@ mod tests {
             state.apply(*command);
         }
         state.snapshot()
+    }
+
+    #[test]
+    fn loaded_hotkeys_are_reflected_in_snapshot_and_settings() {
+        let state = OverlayState::new();
+        let spec = HotkeySpec::new(MOD_ALT, 0x41);
+        let hotkeys = HotkeyMap {
+            quit: spec,
+            ..Default::default()
+        };
+        state.apply(Command::SettingsLoaded(Settings {
+            hotkeys,
+            ..Default::default()
+        }));
+        assert_eq!(state.snapshot().hotkeys.quit, spec);
+        assert_eq!(state.settings().hotkeys.quit, spec);
     }
 
     #[test]
@@ -226,6 +255,7 @@ mod tests {
                 hand_style: HandStyle::GINGERBREAD,
                 sound: SoundPreset::Pop,
                 volume: 25,
+                ..Default::default()
             }),
         ]);
         assert!(snapshot.active);
@@ -250,6 +280,7 @@ mod tests {
                 hand_style: HandStyle::GINGERBREAD,
                 sound: SoundPreset::Click,
                 volume: 0,
+                ..Default::default()
             }
         );
     }
