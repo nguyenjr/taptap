@@ -10,6 +10,26 @@ pub enum Hotkey {
     Quit,
 }
 
+impl Hotkey {
+    pub fn index(self) -> usize {
+        match self {
+            Self::ToggleActive => 0,
+            Self::TogglePresentation => 1,
+            Self::ScaleUp => 2,
+            Self::ScaleDown => 3,
+            Self::Quit => 4,
+        }
+    }
+}
+
+pub const HOTKEYS: [Hotkey; 5] = [
+    Hotkey::ToggleActive,
+    Hotkey::TogglePresentation,
+    Hotkey::ScaleUp,
+    Hotkey::ScaleDown,
+    Hotkey::Quit,
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {
     ToggleActive,
@@ -68,6 +88,7 @@ pub enum Effect {
     Notify { kind: NotifyKind, text: String },
     LoadSettings,
     SaveSettings(Settings),
+    PreviewSound(SoundPreset),
     OpenSettings,
 }
 

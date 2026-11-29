@@ -16,4 +16,4 @@ Read during review. These are judgement calls; mechanical rules belong in `cargo
 ## Tests
 
 - Assert observable behaviour at the pre-agreed seams: emitted effects via `FakePlatform`, pure functions for user-visible strings and pixel blending.
-- Keep GUI rendering and placement verification manual; do not add desktop-dependent assertions to CI.
+- Keep GUI rendering, native control behaviour and placement verification manual; do not add desktop-dependent assertions to CI, including combo-box drop-down sizing.

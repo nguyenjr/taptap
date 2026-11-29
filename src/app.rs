@@ -37,7 +37,6 @@ impl App {
         match event {
             Event::Start => {
                 platform.emit(Effect::LoadSettings);
-                platform.emit(Effect::RegisterHotkeys(HotkeyMap::default()));
                 platform.emit(Effect::InstallMouseHook);
                 platform.emit(Effect::HideSystemCursors);
                 platform.emit(Effect::StartRenderThread);
@@ -77,15 +76,26 @@ impl App {
                 platform.emit(Effect::RegisterHotkeys(settings.hotkeys));
             }
             Event::SettingsChanged(settings) => {
+                let previous = self.state.settings();
+                if previous == settings {
+                    return;
+                }
                 self.state.apply(Command::SettingsLoaded(settings));
                 platform.emit(Effect::StateChanged);
+                if previous.sound != settings.sound {
+                    platform.emit(Effect::PreviewSound(settings.sound));
+                }
                 platform.emit(Effect::SaveSettings(settings));
-                platform.emit(Effect::RegisterHotkeys(settings.hotkeys));
+                if previous.hotkeys != settings.hotkeys {
+                    platform.emit(Effect::RegisterHotkeys(settings.hotkeys));
+                }
             }
             Event::OpenSettings => platform.emit(Effect::OpenSettings),
-            Event::SettingsLoadFailed(message) | Event::SettingsSaveFailed(message) => {
+            Event::SettingsLoadFailed(message) => {
+                platform.emit(Effect::RegisterHotkeys(HotkeyMap::default()));
                 self.report_failure(message, platform);
             }
+            Event::SettingsSaveFailed(message) => self.report_failure(message, platform),
             Event::StartupFailed(messages) => self.report_failures(messages, platform),
             Event::RenderFailed(message) => {
                 self.report_failure(message, platform);
@@ -157,7 +167,7 @@ mod tests {
     use crate::platform::{
         Effect, Event, FakePlatform, Hotkey, MenuAction, MouseButtonEvent, NotifyKind,
     };
-    use crate::settings::{HotkeyMap, Settings, SoundPreset};
+    use crate::settings::{HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_ALT};
     use std::sync::Arc;
 
     fn run(events: Vec<Event>) -> (App, Vec<Effect>) {
@@ -174,7 +184,6 @@ mod tests {
             effects,
             vec![
                 Effect::LoadSettings,
-                Effect::RegisterHotkeys(HotkeyMap::default()),
                 Effect::InstallMouseHook,
                 Effect::HideSystemCursors,
                 Effect::StartRenderThread,
@@ -283,10 +292,13 @@ mod tests {
         assert!(!app.is_quit());
         assert_eq!(
             platform.effects,
-            vec![Effect::Notify {
-                kind: NotifyKind::Failure,
-                text: "bad file".to_string()
-            }]
+            vec![
+                Effect::RegisterHotkeys(HotkeyMap::default()),
+                Effect::Notify {
+                    kind: NotifyKind::Failure,
+                    text: "bad file".to_string()
+                }
+            ]
         );
 
         let mut platform = FakePlatform::new(vec![]);
@@ -442,6 +454,7 @@ mod tests {
                     kind: NotifyKind::Failure,
                     text: "Save failed.".to_string()
                 },
+                Effect::RegisterHotkeys(HotkeyMap::default()),
                 Effect::Notify {
                     kind: NotifyKind::Failure,
                     text: "A different failure.".to_string()
@@ -454,16 +467,23 @@ mod tests {
     fn settings_changes_apply_persist_and_reregister() {
         let mut platform = FakePlatform::new(vec![]);
         let mut app = App::new(Arc::new(OverlayState::new()));
-        let draft = Settings {
+        let mut draft = Settings {
             scale_pct: 135,
+            sound: SoundPreset::Bell,
             ..Default::default()
         };
+        draft
+            .hotkeys
+            .replace(Hotkey::Quit, HotkeySpec::new(MOD_ALT, 0x41));
         app.handle(Event::SettingsChanged(draft), &mut platform);
         assert_eq!(app.state().scale_pct, 135);
         assert!(platform.effects.contains(&Effect::SaveSettings(draft)));
         assert!(platform
             .effects
-            .contains(&Effect::RegisterHotkeys(HotkeyMap::default())));
+            .contains(&Effect::RegisterHotkeys(draft.hotkeys)));
+        assert!(platform
+            .effects
+            .contains(&Effect::PreviewSound(SoundPreset::Bell)));
     }
 
     #[test]

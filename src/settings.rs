@@ -1,5 +1,5 @@
 use crate::hand_art::HandStyle;
-use crate::platform::Hotkey;
+use crate::platform::{Hotkey, HOTKEYS};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,87 +9,126 @@ pub const MOD_CONTROL: u32 = 2;
 pub const MOD_SHIFT: u32 = 4;
 pub const MOD_WIN: u32 = 8;
 
+const MODIFIER_KEYS: [(u32, u32); 5] = [
+    (0x10, MOD_SHIFT),
+    (0x11, MOD_CONTROL),
+    (0x12, MOD_ALT),
+    (0x5B, MOD_WIN),
+    (0x5C, MOD_WIN),
+];
+
+const MODIFIER_LABELS: [(u32, &str); 4] = [
+    (MOD_CONTROL, "Ctrl"),
+    (MOD_SHIFT, "Shift"),
+    (MOD_ALT, "Alt"),
+    (MOD_WIN, "Win"),
+];
+
+pub fn modifier_flag_for_key(vk: u32) -> Option<u32> {
+    MODIFIER_KEYS
+        .iter()
+        .find(|(key, _)| *key == vk)
+        .map(|(_, flag)| *flag)
+}
+
+pub fn modifier_keys() -> &'static [(u32, u32)] {
+    &MODIFIER_KEYS
+}
+
+pub fn is_reserved_key(vk: u32) -> bool {
+    vk == 0x1B || vk == 0x09 || modifier_flag_for_key(vk).is_some()
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers(u32);
+
+impl Modifiers {
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits & 0x0F)
+    }
+
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    pub fn insert(&mut self, flag: u32) {
+        self.0 |= flag & 0x0F;
+    }
+
+    pub const fn contains(self, flag: u32) -> bool {
+        self.0 & flag != 0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HotkeySpec {
-    pub mods: u32,
+    pub mods: Modifiers,
     pub vk: u32,
 }
 
 impl HotkeySpec {
     pub const fn new(mods: u32, vk: u32) -> Self {
-        Self { mods, vk }
+        Self {
+            mods: Modifiers::from_bits(mods),
+            vk,
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HotkeyMap {
-    pub toggle_active: HotkeySpec,
-    pub toggle_presentation: HotkeySpec,
-    pub scale_up: HotkeySpec,
-    pub scale_down: HotkeySpec,
-    pub quit: HotkeySpec,
+    pub specs: [HotkeySpec; 5],
 }
 
 impl Default for HotkeyMap {
     fn default() -> Self {
         let mods = MOD_CONTROL | MOD_SHIFT;
         Self {
-            toggle_active: HotkeySpec::new(mods, 0x50),
-            toggle_presentation: HotkeySpec::new(mods, 0x4D),
-            scale_up: HotkeySpec::new(mods, 0xBB),
-            scale_down: HotkeySpec::new(mods, 0xBD),
-            quit: HotkeySpec::new(mods, 0x51),
+            specs: [
+                HotkeySpec::new(mods, 0x50),
+                HotkeySpec::new(mods, 0x4D),
+                HotkeySpec::new(mods, 0xBB),
+                HotkeySpec::new(mods, 0xBD),
+                HotkeySpec::new(mods, 0x51),
+            ],
         }
     }
 }
 
 impl HotkeyMap {
     pub fn spec(self, hotkey: Hotkey) -> HotkeySpec {
-        match hotkey {
-            Hotkey::ToggleActive => self.toggle_active,
-            Hotkey::TogglePresentation => self.toggle_presentation,
-            Hotkey::ScaleUp => self.scale_up,
-            Hotkey::ScaleDown => self.scale_down,
-            Hotkey::Quit => self.quit,
-        }
+        self.specs[hotkey.index()]
     }
 
     pub fn replace(&mut self, hotkey: Hotkey, spec: HotkeySpec) {
-        match hotkey {
-            Hotkey::ToggleActive => self.toggle_active = spec,
-            Hotkey::TogglePresentation => self.toggle_presentation = spec,
-            Hotkey::ScaleUp => self.scale_up = spec,
-            Hotkey::ScaleDown => self.scale_down = spec,
-            Hotkey::Quit => self.quit = spec,
-        }
+        self.specs[hotkey.index()] = spec;
     }
 
     pub fn conflicts(self, hotkey: Hotkey, spec: HotkeySpec) -> Option<Hotkey> {
-        [
-            Hotkey::ToggleActive,
-            Hotkey::TogglePresentation,
-            Hotkey::ScaleUp,
-            Hotkey::ScaleDown,
-            Hotkey::Quit,
-        ]
-        .into_iter()
-        .find(|&other| other != hotkey && self.spec(other) == spec)
+        HOTKEYS
+            .iter()
+            .copied()
+            .find(|&other| other != hotkey && self.spec(other) == spec)
     }
 }
 
 fn key_name(vk: u32) -> String {
     match vk {
-        0x08 => "Backspace".to_string(),
-        0x09 => "Tab".to_string(),
-        0x0D => "Enter".to_string(),
         0x10 => "Shift".to_string(),
         0x11 => "Ctrl".to_string(),
         0x12 => "Alt".to_string(),
+        0x5B | 0x5C => "Win".to_string(),
+        0x08 => "Backspace".to_string(),
+        0x09 => "Tab".to_string(),
+        0x0D => "Enter".to_string(),
         0x1B => "Esc".to_string(),
         0x20 => "Space".to_string(),
         0x41..=0x5A => ((b'A' + (vk - 0x41) as u8) as char).to_string(),
         0x30..=0x39 => ((b'0' + (vk - 0x30) as u8) as char).to_string(),
-        0x5B | 0x5C => "Win".to_string(),
         0xBB => "+".to_string(),
         0xBC => ",".to_string(),
         0xBD => "-".to_string(),
@@ -98,20 +137,12 @@ fn key_name(vk: u32) -> String {
     }
 }
 
-pub fn format_modifiers(mods: u32) -> String {
-    let mut parts = Vec::new();
-    if mods & MOD_CONTROL != 0 {
-        parts.push("Ctrl");
-    }
-    if mods & MOD_SHIFT != 0 {
-        parts.push("Shift");
-    }
-    if mods & MOD_ALT != 0 {
-        parts.push("Alt");
-    }
-    if mods & MOD_WIN != 0 {
-        parts.push("Win");
-    }
+pub fn format_modifiers(mods: Modifiers) -> String {
+    let parts: Vec<&str> = MODIFIER_LABELS
+        .iter()
+        .filter(|(flag, _)| mods.contains(*flag))
+        .map(|(_, label)| *label)
+        .collect();
     if parts.is_empty() {
         String::new()
     } else {
@@ -121,24 +152,6 @@ pub fn format_modifiers(mods: u32) -> String {
 
 pub fn format_hotkey_spec(spec: HotkeySpec) -> String {
     format!("{}{}", format_modifiers(spec.mods), key_name(spec.vk))
-}
-
-#[cfg(test)]
-pub fn hotkey_spec(vk: u32, ctrl: bool, shift: bool, alt: bool, win: bool) -> HotkeySpec {
-    let mut mods = 0;
-    if ctrl {
-        mods |= MOD_CONTROL;
-    }
-    if shift {
-        mods |= MOD_SHIFT;
-    }
-    if alt {
-        mods |= MOD_ALT;
-    }
-    if win {
-        mods |= MOD_WIN;
-    }
-    HotkeySpec::new(mods, vk)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,15 +271,15 @@ fn parse_hotkey(value: &str, map: &mut HotkeyMap, hotkey: Hotkey) {
     let (Ok(mods), Ok(vk)) = (mods.trim().parse::<u32>(), vk.trim().parse::<u32>()) else {
         return;
     };
-    if vk == 0 || vk > 255 {
+    if vk == 0 || vk > 255 || is_reserved_key(vk) {
         return;
     }
-    map.replace(hotkey, HotkeySpec::new(mods & 0x0F, vk));
+    map.replace(hotkey, HotkeySpec::new(mods, vk));
 }
 
 fn format_hotkey_field(settings: &Settings, hotkey: Hotkey) -> String {
     let spec = settings.hotkeys.spec(hotkey);
-    format!("{}:{}", spec.mods, spec.vk)
+    format!("{}:{}", spec.mods.bits(), spec.vk)
 }
 
 macro_rules! hotkey_field {
@@ -396,7 +409,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_hotkey_spec, hotkey_spec, HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_ALT,
+        format_hotkey_spec, is_reserved_key, HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_ALT,
         MOD_CONTROL, MOD_SHIFT, MOD_WIN,
     };
     use crate::hand_art::HandStyle;
@@ -434,27 +447,24 @@ mod tests {
 
     #[test]
     fn hotkey_formatting_and_conflict_detection() {
-        let spec = hotkey_spec(0x50, true, true, false, false);
+        let spec = HotkeySpec::new(MOD_CONTROL | MOD_SHIFT, 0x50);
         assert_eq!(format_hotkey_spec(spec), "Ctrl+Shift+P");
-        assert_eq!(
-            format_hotkey_spec(hotkey_spec(0xBB, false, false, false, true)),
-            "Win++"
-        );
-        assert_eq!(
-            format_hotkey_spec(hotkey_spec(0x41, false, false, false, false)),
-            "A"
-        );
+        assert_eq!(format_hotkey_spec(HotkeySpec::new(MOD_WIN, 0xBB)), "Win++");
+        assert_eq!(format_hotkey_spec(HotkeySpec::new(0, 0x41)), "A");
         assert_eq!(
             format_hotkey_spec(HotkeySpec::new(MOD_SHIFT, 0x10)),
             "Shift+Shift"
         );
+        assert!(is_reserved_key(0x1B));
+        assert!(is_reserved_key(0x09));
+        assert!(is_reserved_key(0x10));
 
         let map = HotkeyMap::default();
         assert_eq!(
-            map.conflicts(Hotkey::Quit, map.toggle_active),
+            map.conflicts(Hotkey::Quit, map.spec(Hotkey::ToggleActive)),
             Some(Hotkey::ToggleActive)
         );
-        let unique = hotkey_spec(0x41, true, false, true, false);
+        let unique = HotkeySpec::new(MOD_CONTROL | MOD_ALT, 0x41);
         assert_eq!(map.conflicts(Hotkey::Quit, unique), None);
         assert_eq!(MOD_CONTROL | MOD_SHIFT, 6);
     }
@@ -463,10 +473,8 @@ mod tests {
     fn hotkeys_round_trip_and_invalid_values_fall_back() {
         let dir = TempDir::new();
         let file = dir.file();
-        let hotkeys = HotkeyMap {
-            quit: HotkeySpec::new(MOD_ALT | MOD_WIN, 0x41),
-            ..Default::default()
-        };
+        let mut hotkeys = HotkeyMap::default();
+        hotkeys.replace(Hotkey::Quit, HotkeySpec::new(MOD_ALT | MOD_WIN, 0x41));
         let settings = Settings {
             hotkeys,
             ..Default::default()
@@ -474,7 +482,11 @@ mod tests {
         settings.save_to(&file).unwrap();
         assert_eq!(Settings::load_from(&file).unwrap(), settings);
 
-        fs::write(&file, "hotkey_quit=99:300\nhotkey_quit=bogus\n").unwrap();
+        fs::write(
+            &file,
+            "hotkey_quit=0:27\nhotkey_quit=99:300\nhotkey_quit=bogus\n",
+        )
+        .unwrap();
         assert_eq!(
             Settings::load_from(&file).unwrap().hotkeys,
             HotkeyMap::default()

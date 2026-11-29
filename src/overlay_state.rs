@@ -167,6 +167,7 @@ impl OverlayState {
 mod tests {
     use super::{Command, OverlayState, OverlayStateSnapshot};
     use crate::hand_art::HandStyle;
+    use crate::platform::Hotkey;
     use crate::settings::{HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_ALT};
 
     fn apply(commands: &[Command]) -> OverlayStateSnapshot {
@@ -181,16 +182,14 @@ mod tests {
     fn loaded_hotkeys_are_reflected_in_snapshot_and_settings() {
         let state = OverlayState::new();
         let spec = HotkeySpec::new(MOD_ALT, 0x41);
-        let hotkeys = HotkeyMap {
-            quit: spec,
-            ..Default::default()
-        };
+        let mut hotkeys = HotkeyMap::default();
+        hotkeys.replace(Hotkey::Quit, spec);
         state.apply(Command::SettingsLoaded(Settings {
             hotkeys,
             ..Default::default()
         }));
-        assert_eq!(state.snapshot().hotkeys.quit, spec);
-        assert_eq!(state.settings().hotkeys.quit, spec);
+        assert_eq!(state.snapshot().hotkeys.spec(Hotkey::Quit), spec);
+        assert_eq!(state.settings().hotkeys.spec(Hotkey::Quit), spec);
     }
 
     #[test]
