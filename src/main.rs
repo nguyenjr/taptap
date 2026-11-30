@@ -1412,7 +1412,7 @@ impl SettingsDialog {
         self.capture_mods = Modifiers::default();
         HOTKEY_CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
         if let Some(other) = self.draft.hotkeys.conflicts(hotkey, spec) {
-            let label = hotkey_binding(other).label;
+            let label = hotkey_binding(other).display_label(self.draft.hotkeys);
             Self::set_text(
                 self.warning,
                 &format!("Already assigned to {label}. Choose another combination."),
@@ -2189,6 +2189,15 @@ impl Platform for Win32Platform {
                 }
             }
 
+            match self.handle_settings_message() {
+                SettingsMessage::Event(event) => {
+                    self.collect_pending();
+                    return Some(event);
+                }
+                SettingsMessage::Handled => continue,
+                SettingsMessage::Ignored => {}
+            }
+
             if self.msg.message == WM_KEYDOWN {
                 if let Some(dialog) = &self.settings_dialog {
                     if dialog.tab_order.contains(&self.msg.hwnd) {
@@ -2204,15 +2213,6 @@ impl Platform for Win32Platform {
                         }
                     }
                 }
-            }
-
-            match self.handle_settings_message() {
-                SettingsMessage::Event(event) => {
-                    self.collect_pending();
-                    return Some(event);
-                }
-                SettingsMessage::Handled => continue,
-                SettingsMessage::Ignored => {}
             }
 
             unsafe {
