@@ -18,3 +18,4 @@ Cached facts about the UI dependencies. Verify against the pinned versions only 
 
 - Use `MonitorFromWindow(None, MONITOR_DEFAULTTOPRIMARY)` for the primary monitor. A non-null window handle can resolve to that window's monitor instead.
 - `GetMonitorInfoW` fills `MONITORINFO.rcWork` once `cbSize` is set. Use `rcWork` for a bottom-right position that clears the taskbar.
+- Combo-box drop-down height comes from the control's creation height; `CB_SETMINVISIBLE` is not reliable here. Size the combo from `CB_GETITEMHEIGHT` and verify the drop-down in a desktop session, since GUI placement is not covered by CI.

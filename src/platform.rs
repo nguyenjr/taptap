@@ -12,23 +12,22 @@ pub enum Hotkey {
 
 impl Hotkey {
     pub fn index(self) -> usize {
-        match self {
-            Self::ToggleActive => 0,
-            Self::TogglePresentation => 1,
-            Self::ScaleUp => 2,
-            Self::ScaleDown => 3,
-            Self::Quit => 4,
-        }
+        HOTKEYS
+            .iter()
+            .position(|&hotkey| hotkey == self)
+            .expect("every hotkey is in HOTKEYS")
     }
 }
 
 pub const HOTKEYS: [Hotkey; 5] = [
     Hotkey::ToggleActive,
     Hotkey::TogglePresentation,
+    Hotkey::Quit,
     Hotkey::ScaleUp,
     Hotkey::ScaleDown,
-    Hotkey::Quit,
 ];
+
+pub const HOTKEY_IDS: [i32; 5] = [1, 2, 3, 4, 5];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {
@@ -88,7 +87,7 @@ pub enum Effect {
     Notify { kind: NotifyKind, text: String },
     LoadSettings,
     SaveSettings(Settings),
-    PreviewSound(SoundPreset),
+    PreviewClickSound(SoundPreset),
     OpenSettings,
 }
 

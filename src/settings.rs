@@ -9,12 +9,12 @@ pub const MOD_CONTROL: u32 = 2;
 pub const MOD_SHIFT: u32 = 4;
 pub const MOD_WIN: u32 = 8;
 
-const MODIFIER_KEYS: [(u32, u32); 5] = [
-    (0x10, MOD_SHIFT),
-    (0x11, MOD_CONTROL),
-    (0x12, MOD_ALT),
-    (0x5B, MOD_WIN),
-    (0x5C, MOD_WIN),
+pub const MODIFIER_KEYS: [(u32, Modifiers); 5] = [
+    (0x10, Modifiers::from_bits(MOD_SHIFT)),
+    (0x11, Modifiers::from_bits(MOD_CONTROL)),
+    (0x12, Modifiers::from_bits(MOD_ALT)),
+    (0x5B, Modifiers::from_bits(MOD_WIN)),
+    (0x5C, Modifiers::from_bits(MOD_WIN)),
 ];
 
 const MODIFIER_LABELS: [(u32, &str); 4] = [
@@ -24,15 +24,11 @@ const MODIFIER_LABELS: [(u32, &str); 4] = [
     (MOD_WIN, "Win"),
 ];
 
-pub fn modifier_flag_for_key(vk: u32) -> Option<u32> {
+pub fn modifier_flag_for_key(vk: u32) -> Option<Modifiers> {
     MODIFIER_KEYS
         .iter()
         .find(|(key, _)| *key == vk)
         .map(|(_, flag)| *flag)
-}
-
-pub fn modifier_keys() -> &'static [(u32, u32)] {
-    &MODIFIER_KEYS
 }
 
 pub fn is_reserved_key(vk: u32) -> bool {
@@ -51,8 +47,8 @@ impl Modifiers {
         self.0
     }
 
-    pub fn insert(&mut self, flag: u32) {
-        self.0 |= flag & 0x0F;
+    pub fn insert(&mut self, other: Modifiers) {
+        self.0 |= other.0 & 0x0F;
     }
 
     pub const fn contains(self, flag: u32) -> bool {
@@ -91,9 +87,9 @@ impl Default for HotkeyMap {
             specs: [
                 HotkeySpec::new(mods, 0x50),
                 HotkeySpec::new(mods, 0x4D),
+                HotkeySpec::new(mods, 0x51),
                 HotkeySpec::new(mods, 0xBB),
                 HotkeySpec::new(mods, 0xBD),
-                HotkeySpec::new(mods, 0x51),
             ],
         }
     }

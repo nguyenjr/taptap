@@ -17,11 +17,13 @@ use hand_art::{glove_markup, HandArtParams, HandStyle, HAND_STYLES};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use overlay_state::{OverlayState, OverlayStateSnapshot};
 use physics_render::{PokeAnimator, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y};
-use platform::{Effect, Event, Hotkey, MenuAction, MouseButtonEvent, NotifyKind, Platform};
+use platform::{
+    Effect, Event, Hotkey, MenuAction, MouseButtonEvent, NotifyKind, Platform, HOTKEYS, HOTKEY_IDS,
+};
 use resvg::usvg::{Options, Tree};
 use settings::{
-    format_hotkey_spec, format_modifiers, modifier_flag_for_key, modifier_keys, HotkeyMap,
-    HotkeySpec, Modifiers, Settings, SoundPreset,
+    format_hotkey_spec, format_modifiers, modifier_flag_for_key, HotkeyMap, HotkeySpec, Modifiers,
+    Settings, SoundPreset, MODIFIER_KEYS,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -66,7 +68,7 @@ enum InputEvent {
     LeftDown,
     LeftUp,
     RightEvent,
-    PreviewSound(SoundPreset),
+    PreviewClickSound(SoundPreset),
 }
 
 struct HookContext {
@@ -110,47 +112,49 @@ impl HookContext {
 
 struct HotkeyBinding {
     hotkey: Hotkey,
-    id: i32,
     label: &'static str,
     menu_label: &'static str,
-    base_label: &'static str,
+}
+
+impl HotkeyBinding {
+    fn display_label(&self, map: HotkeyMap) -> String {
+        fill_hotkey_template(self.label, map, self.hotkey)
+    }
+
+    fn display_menu_label(&self, map: HotkeyMap) -> String {
+        fill_hotkey_template(self.menu_label, map, self.hotkey)
+    }
+}
+
+fn fill_hotkey_template(template: &str, map: HotkeyMap, hotkey: Hotkey) -> String {
+    template.replacen("{}", &format_hotkey_spec(map.spec(hotkey)), 1)
 }
 
 const HOTKEY_BINDINGS: [HotkeyBinding; 5] = [
     HotkeyBinding {
         hotkey: Hotkey::ToggleActive,
-        id: 1,
-        label: "Active (Ctrl+Shift+P)",
-        menu_label: "Active (Ctrl+Shift+P)",
-        base_label: "Active",
+        label: "Active ({})",
+        menu_label: "Active ({})",
     },
     HotkeyBinding {
         hotkey: Hotkey::TogglePresentation,
-        id: 2,
-        label: "Presentation Mode (Ctrl+Shift+M)",
-        menu_label: "Presentation Mode (Ctrl+Shift+M)",
-        base_label: "Presentation Mode",
+        label: "Presentation Mode ({})",
+        menu_label: "Presentation Mode ({})",
     },
     HotkeyBinding {
         hotkey: Hotkey::Quit,
-        id: 3,
-        label: "Quit (Ctrl+Shift+Q)",
-        menu_label: "Quit (Ctrl+Shift+Q)",
-        base_label: "Quit",
+        label: "Quit ({})",
+        menu_label: "Quit ({})",
     },
     HotkeyBinding {
         hotkey: Hotkey::ScaleUp,
-        id: 4,
-        label: "Increase Size (Ctrl+Shift+=)",
-        menu_label: "Increase Size (+10%) [Ctrl+Shift+=]",
-        base_label: "Increase Size",
+        label: "Increase Size ({})",
+        menu_label: "Increase Size (+10%) [{}]",
     },
     HotkeyBinding {
         hotkey: Hotkey::ScaleDown,
-        id: 5,
-        label: "Decrease Size (Ctrl+Shift+-)",
-        menu_label: "Decrease Size (-10%) [Ctrl+Shift+-]",
-        base_label: "Decrease Size",
+        label: "Decrease Size ({})",
+        menu_label: "Decrease Size (-10%) [{}]",
     },
 ];
 
@@ -197,15 +201,6 @@ fn hotkey_binding(hotkey: Hotkey) -> &'static HotkeyBinding {
         .expect("every hotkey has a binding")
 }
 
-fn hotkey_menu_label(binding: &HotkeyBinding, map: HotkeyMap) -> String {
-    let shortcut = format_hotkey_spec(map.spec(binding.hotkey));
-    match binding.hotkey {
-        Hotkey::ScaleUp => format!("Increase Size (+10%) [{shortcut}]"),
-        Hotkey::ScaleDown => format!("Decrease Size (-10%) [{shortcut}]"),
-        _ => format!("{} ({shortcut})", binding.base_label),
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MenuGroup {
     Root,
@@ -225,13 +220,13 @@ struct MenuBinding {
 }
 
 impl MenuBinding {
-    fn label(&self) -> &str {
+    fn label(&self) -> String {
         if let Some(hotkey) = self.hotkey {
-            return hotkey_binding(hotkey).menu_label;
+            return hotkey_binding(hotkey).display_menu_label(HotkeyMap::default());
         }
         match self.action {
-            MenuAction::SetHand(style) => style.binding().label,
-            _ => self.label.expect("menu item has a label"),
+            MenuAction::SetHand(style) => style.binding().label.to_string(),
+            _ => self.label.expect("menu item has a label").to_string(),
         }
     }
 }
@@ -861,21 +856,7 @@ fn click_allowed_in_presentation(x: i32, y: i32) -> bool {
     }
 
     let tray = TRAY_RECT.lock().unwrap_or_else(|error| error.into_inner());
-    if x >= tray.left && x < tray.right && y >= tray.top && y < tray.bottom {
-        return true;
-    }
-    drop(tray);
-
-    unsafe {
-        let foreground = GetForegroundWindow();
-        if foreground == HWND::default() {
-            return false;
-        }
-        let mut class = [0u16; 64];
-        let length = GetClassNameW(foreground, &mut class) as usize;
-        let name = String::from_utf16_lossy(&class[..length.min(class.len())]);
-        name == "#32768"
-    }
+    x >= tray.left && x < tray.right && y >= tray.top && y < tray.bottom
 }
 
 enum SettingsMessage {
@@ -1243,6 +1224,8 @@ impl SettingsDialog {
             );
 
             if let Some(error) = creation_error.borrow_mut().take() {
+                let _ = DeleteObject(font);
+                let _ = DestroyWindow(hwnd);
                 return Err(error);
             }
 
@@ -1314,9 +1297,9 @@ impl SettingsDialog {
         let hotkey = self.capturing?;
         let mut mods = self.capture_mods;
         unsafe {
-            for (key, flag) in modifier_keys() {
-                if GetKeyState(*key as i32) < 0 {
-                    mods.insert(*flag);
+            for (key, flag) in MODIFIER_KEYS {
+                if GetKeyState(key as i32) < 0 {
+                    mods.insert(flag);
                 }
             }
         }
@@ -1346,8 +1329,8 @@ impl SettingsDialog {
         Some(Event::SettingsChanged(self.draft))
     }
 
-    fn restore_hotkeys(&mut self) -> Event {
-        self.draft.hotkeys = HotkeyMap::default();
+    fn restore_defaults(&mut self) -> Event {
+        self.draft = Settings::default();
         Self::set_text(self.warning, "");
         self.sync_controls();
         Event::SettingsChanged(self.draft)
@@ -1426,6 +1409,14 @@ impl SettingsDialog {
         Self::set_text(self.size_label, &format!("{}%", self.draft.scale_pct));
         Self::set_text(self.volume_label, &format!("{}%", self.draft.volume));
         Event::SettingsChanged(self.draft)
+    }
+
+    fn refresh(&mut self, settings: Settings) {
+        if self.draft == settings {
+            return;
+        }
+        self.draft = settings;
+        self.sync_controls();
     }
 
     fn reset(&mut self, settings: Settings) {
@@ -1570,7 +1561,7 @@ fn spawn_render_thread(
                         InputEvent::RightEvent => {
                             force_topmost = true;
                         }
-                        InputEvent::PreviewSound(preset) => {
+                        InputEvent::PreviewClickSound(preset) => {
                             let volume = ctx.state.snapshot().volume;
                             audio.play_poke(0.0, preset, volume);
                         }
@@ -1677,7 +1668,7 @@ impl TrayControls {
             item.set_checked(*level == snapshot.volume);
         }
         for (hotkey, item) in &self.hotkey_items {
-            item.set_text(hotkey_menu_label(hotkey_binding(*hotkey), snapshot.hotkeys));
+            item.set_text(hotkey_binding(*hotkey).display_menu_label(snapshot.hotkeys));
         }
     }
 
@@ -1820,10 +1811,10 @@ fn create_tray_icon() -> TrayControls {
 }
 
 fn hotkey_from_wparam(wparam: WPARAM) -> Option<Hotkey> {
-    HOTKEY_BINDINGS
+    HOTKEY_IDS
         .iter()
-        .find(|binding| binding.id == wparam.0 as i32)
-        .map(|binding| binding.hotkey)
+        .position(|&id| id == wparam.0 as i32)
+        .map(|index| HOTKEYS[index])
 }
 
 fn menu_action(event: &MenuEvent) -> Option<MenuAction> {
@@ -1837,13 +1828,14 @@ fn register_hotkeys(map: HotkeyMap) -> Vec<String> {
     let mut failures = Vec::new();
     unsafe {
         for binding in HOTKEY_BINDINGS {
-            let _ = UnregisterHotKey(None, binding.id);
+            let id = HOTKEY_IDS[binding.hotkey.index()];
+            let _ = UnregisterHotKey(None, id);
             let spec = map.spec(binding.hotkey);
             let mods = HOT_KEY_MODIFIERS(spec.mods.bits() | MOD_NOREPEAT.0);
-            if RegisterHotKey(None, binding.id, mods, spec.vk).is_err() {
+            if RegisterHotKey(None, id, mods, spec.vk).is_err() {
                 failures.push(format!(
                     "Could not register the shortcut: {}.",
-                    binding.label
+                    binding.display_label(map)
                 ));
             }
         }
@@ -1947,7 +1939,7 @@ impl Win32Platform {
                     dialog.close();
                     return SettingsMessage::Handled;
                 }
-                ID_RESTORE_DEFAULTS => return SettingsMessage::Event(dialog.restore_hotkeys()),
+                ID_RESTORE_DEFAULTS => return SettingsMessage::Event(dialog.restore_defaults()),
                 ID_STYLE_COMBO | ID_SOUND_COMBO => {
                     return SettingsMessage::Event(dialog.read_controls());
                 }
@@ -2136,18 +2128,18 @@ impl Platform for Win32Platform {
                     }
                 }
                 if let Some(dialog) = &mut self.settings_dialog {
-                    dialog.reset(self.state.settings());
+                    dialog.refresh(self.state.settings());
                 }
             }
             Effect::PostQuit => unsafe {
                 PostQuitMessage(0);
             },
             Effect::Notify { kind, text } => notify_user(kind, &text),
-            Effect::PreviewSound(preset) => {
+            Effect::PreviewClickSound(preset) => {
                 let _ = self
                     .hook_ctx
                     .input_tx
-                    .send(InputEvent::PreviewSound(preset));
+                    .send(InputEvent::PreviewClickSound(preset));
             }
             Effect::OpenSettings => {
                 let Some((class_name, instance)) = self.window_class else {

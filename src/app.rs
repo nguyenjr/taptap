@@ -83,7 +83,7 @@ impl App {
                 self.state.apply(Command::SettingsLoaded(settings));
                 platform.emit(Effect::StateChanged);
                 if previous.sound != settings.sound {
-                    platform.emit(Effect::PreviewSound(settings.sound));
+                    platform.emit(Effect::PreviewClickSound(settings.sound));
                 }
                 platform.emit(Effect::SaveSettings(settings));
                 if previous.hotkeys != settings.hotkeys {
@@ -483,7 +483,7 @@ mod tests {
             .contains(&Effect::RegisterHotkeys(draft.hotkeys)));
         assert!(platform
             .effects
-            .contains(&Effect::PreviewSound(SoundPreset::Bell)));
+            .contains(&Effect::PreviewClickSound(SoundPreset::Bell)));
     }
 
     #[test]
