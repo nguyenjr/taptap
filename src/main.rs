@@ -158,6 +158,10 @@ const HOTKEY_BINDINGS: [HotkeyBinding; 5] = [
     },
 ];
 
+fn cursor_hiding_enabled() -> bool {
+    !cfg!(debug_assertions) || std::env::var_os("TAPTAP_NO_HIDE_CURSOR").is_none()
+}
+
 fn notify_caption(kind: NotifyKind) -> &'static str {
     match kind {
         NotifyKind::Failure => "TapTap - Error",
@@ -2105,14 +2109,20 @@ impl Platform for Win32Platform {
                     let _ = handle.join();
                 }
             }
-            Effect::HideSystemCursors => cursor::hide_system_cursors(),
+            Effect::HideSystemCursors => {
+                if cursor_hiding_enabled() {
+                    cursor::hide_system_cursors();
+                }
+            }
             Effect::RestoreSystemCursors => cursor::restore_system_cursors(),
             Effect::StateChanged => {
                 let snapshot = self.state.snapshot();
                 self.controls.sync_all(snapshot);
                 unsafe {
                     if snapshot.active {
-                        cursor::hide_system_cursors();
+                        if cursor_hiding_enabled() {
+                            cursor::hide_system_cursors();
+                        }
                         let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                     } else {
                         cursor::restore_system_cursors();
@@ -2294,6 +2304,30 @@ mod tests {
     use std::time::Duration;
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+
+    #[test]
+    fn hotkey_tables_stay_parallel() {
+        let defaults = HotkeyMap::default();
+        assert_eq!(HOTKEYS.len(), HOTKEY_BINDINGS.len());
+        assert_eq!(HOTKEYS.len(), HOTKEY_IDS.len());
+        assert_eq!(HOTKEYS.len(), defaults.specs.len());
+
+        for (index, binding) in HOTKEY_BINDINGS.iter().enumerate() {
+            assert_eq!(binding.hotkey, HOTKEYS[index]);
+            assert_eq!(HOTKEY_IDS[index], index as i32 + 1);
+            assert_eq!(binding.label.matches("{}").count(), 1);
+            assert_eq!(binding.menu_label.matches("{}").count(), 1);
+            let label = binding.display_label(defaults);
+            assert!(!label.contains("{}"));
+            assert!(label.contains("+"));
+        }
+
+        assert_eq!(
+            defaults.specs.map(|spec| spec.vk),
+            [0x50, 0x4D, 0x51, 0xBB, 0xBD]
+        );
+        assert!(defaults.specs.iter().all(|spec| spec.mods.bits() == 6));
+    }
 
     #[test]
     fn duplicate_launch_message_names_the_running_instance() {
