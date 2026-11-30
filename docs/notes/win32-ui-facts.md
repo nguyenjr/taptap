@@ -20,6 +20,14 @@ Cached facts about the UI dependencies. Verify against the pinned versions only 
 - `GetMonitorInfoW` fills `MONITORINFO.rcWork` once `cbSize` is set. Use `rcWork` for a bottom-right position that clears the taskbar.
 - Combo-box drop-down height comes from the control's creation height; `CB_SETMINVISIBLE` is not reliable here. Size the combo from `CB_GETITEMHEIGHT` and verify the drop-down in a desktop session, since GUI placement is not covered by CI.
 
+## Theme
+
+- `GetSysColor(COLOR_BTNFACE)` / `COLOR_BTNTEXT` follow the active Windows theme and high-contrast mode; prefer them over fixed colors for status UI.
+- `DwmSetWindowAttribute` with `DWMWA_USE_IMMERSIVE_DARK_MODE` takes a 4-byte `BOOL` and controls the title bar.
+- `windows` 0.58 does not declare `ShouldAppsUseDarkMode`; resolve ordinal 132 from `uxtheme.dll` with `LoadLibraryW`/`GetProcAddress`. Ordinals 135 (`SetPreferredAppMode`) and 133 (`AllowDarkModeForWindow`) opt native child controls into dark mode.
+- Theme changes arrive as `WM_SETTINGCHANGE`, `WM_THEMECHANGED` or `WM_DWMCOLORIZATIONCOLORCHANGED`; re-read the theme on those messages rather than caching it only at startup.
+
 ## Debugging
 
 - In debug builds, set `TAPTAP_NO_HIDE_CURSOR=1` to keep the System Cursor visible while exercising the Overlay. Release builds always hide it.
+- In debug builds, set `TAPTAP_OPEN_SETTINGS=1` to open the Settings window on startup, so native controls can be driven without reaching the tray menu.

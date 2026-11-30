@@ -33,35 +33,67 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Transform};
 use tray_icon::{Icon, TrayIconBuilder};
-use windows::core::{w, PCWSTR};
+use windows::core::{w, PCSTR, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, COLORREF, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM,
     LRESULT, POINT, RECT, SIZE, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GetDC,
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject, SetBkMode,
-    SetTextColor, ValidateRect, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    BLENDFUNCTION, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY,
-    DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, HBITMAP, HDC,
-    HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
-    OUT_DEFAULT_PRECIS, TRANSPARENT,
+    GetMonitorInfoW, GetSysColor, InvalidateRect, MonitorFromPoint, MonitorFromWindow, ReleaseDC,
+    SelectObject, SetBkMode, SetTextColor, ValidateRect, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, COLOR_BTNTEXT,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE,
+    DT_VCENTER, FF_DONTCARE, FW_BOLD, HBITMAP, HDC, HFONT, HGDIOBJ, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::{
-    InitCommonControlsEx, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, TBM_SETPOS, TBM_SETRANGE,
-    TBS_AUTOTICKS,
+    GetComboBoxInfo, InitCommonControlsEx, COMBOBOXINFO, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX,
+    TBM_SETPOS, TBM_SETRANGE, TBS_AUTOTICKS,
 };
 use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, RegisterHotKey, SetFocus, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT,
-    VK_ESCAPE, VK_TAB,
+    GetFocus, GetKeyState, RegisterHotKey, SetFocus, UnregisterHotKey, HOT_KEY_MODIFIERS,
+    MOD_NOREPEAT, VK_ESCAPE, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+fn set_combo_list_rows(combo: HWND, rows: usize) {
+    unsafe {
+        let item_height = SendMessageW(combo, CB_GETITEMHEIGHT, WPARAM(0), LPARAM(0))
+            .0
+            .max(16) as i32;
+        let Ok(list) = (|| -> Result<HWND, windows::core::Error> {
+            let mut info = COMBOBOXINFO {
+                cbSize: std::mem::size_of::<COMBOBOXINFO>() as u32,
+                ..Default::default()
+            };
+            GetComboBoxInfo(combo, &mut info)?;
+            Ok(info.hwndList)
+        })() else {
+            return;
+        };
+        let mut rect = RECT::default();
+        if GetWindowRect(list, &mut rect).is_err() {
+            return;
+        }
+        let _ = SetWindowPos(
+            list,
+            None,
+            0,
+            0,
+            rect.right - rect.left,
+            item_height * rows as i32 + 2,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
 
 #[derive(Clone, Copy)]
 enum InputEvent {
@@ -160,6 +192,67 @@ const HOTKEY_BINDINGS: [HotkeyBinding; 5] = [
 
 fn cursor_hiding_enabled() -> bool {
     !cfg!(debug_assertions) || std::env::var_os("TAPTAP_NO_HIDE_CURSOR").is_none()
+}
+
+fn colorref_to_rgb(color: u32) -> (u8, u8, u8) {
+    (
+        (color & 0xFF) as u8,
+        ((color >> 8) & 0xFF) as u8,
+        ((color >> 16) & 0xFF) as u8,
+    )
+}
+
+type ShouldAppsUseDarkMode = unsafe extern "system" fn() -> i32;
+type SetPreferredAppMode = unsafe extern "system" fn(i32) -> i32;
+type AllowDarkModeForWindow = unsafe extern "system" fn(HWND, i32) -> i32;
+
+fn uxtheme_proc<T>(ordinal: usize) -> Option<T> {
+    unsafe {
+        let library = LoadLibraryW(w!("uxtheme.dll")).ok()?;
+        let address = GetProcAddress(library, PCSTR(ordinal as *const u8))?;
+        Some(std::mem::transmute_copy::<
+            unsafe extern "system" fn() -> isize,
+            T,
+        >(&address))
+    }
+}
+
+fn apps_use_dark_mode() -> bool {
+    static QUERY: OnceLock<Option<ShouldAppsUseDarkMode>> = OnceLock::new();
+    QUERY
+        .get_or_init(|| uxtheme_proc(132))
+        .map(|query| unsafe { query() != 0 })
+        .unwrap_or(false)
+}
+
+fn allow_dark_mode(hwnd: HWND, dark: bool) {
+    static PREFERRED: OnceLock<Option<SetPreferredAppMode>> = OnceLock::new();
+    static PREFERRED_SET: Once = Once::new();
+    static ALLOW: OnceLock<Option<AllowDarkModeForWindow>> = OnceLock::new();
+    PREFERRED_SET.call_once(|| {
+        if let Some(preferred) = PREFERRED.get_or_init(|| uxtheme_proc(135)) {
+            unsafe {
+                preferred(1);
+            }
+        }
+    });
+    if let Some(allow) = ALLOW.get_or_init(|| uxtheme_proc(133)) {
+        unsafe {
+            allow(hwnd, dark as i32);
+        }
+    }
+}
+
+fn set_title_bar_theme(hwnd: HWND, dark: bool) {
+    let value: i32 = dark as i32;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &value as *const i32 as *const std::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
 }
 
 fn notify_caption(kind: NotifyKind) -> &'static str {
@@ -719,6 +812,11 @@ impl StatusWindow {
         self.hotkeys = hotkeys;
     }
 
+    fn set_theme(&mut self, dark: bool) {
+        allow_dark_mode(self.hwnd, dark);
+        self.render();
+    }
+
     fn render(&mut self) {
         let pixel_count = self.width * self.height;
         let byte_count = pixel_count * 4;
@@ -732,7 +830,7 @@ impl StatusWindow {
                 right: self.width as i32 - padding,
                 bottom: self.height as i32,
             };
-            SetTextColor(self.mem_dc, COLORREF(0x00FFFFFF));
+            SetTextColor(self.mem_dc, COLORREF(GetSysColor(COLOR_BTNTEXT)));
             SetBkMode(self.mem_dc, TRANSPARENT);
             DrawTextW(
                 self.mem_dc,
@@ -751,7 +849,8 @@ impl StatusWindow {
                 (self.height as f32) * 0.28,
             ) {
                 let mut paint = Paint::default();
-                paint.set_color_rgba8(18, 18, 26, 215);
+                let (red, green, blue) = colorref_to_rgb(GetSysColor(COLOR_BTNFACE));
+                paint.set_color_rgba8(red, green, blue, 215);
                 paint.anti_alias = true;
                 pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::default(), None);
             }
@@ -869,30 +968,14 @@ enum SettingsMessage {
     Event(Event),
 }
 
-fn set_combo_rows(hwnd: HWND, rows: usize) {
-    unsafe {
-        let item_height = SendMessageW(hwnd, CB_GETITEMHEIGHT, WPARAM(0), LPARAM(0))
-            .0
-            .max(16) as usize;
-        let height = (item_height * (rows + 1) + 4) as i32;
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            0,
-            0,
-            0,
-            height,
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
-    }
-}
-
 struct SettingsDialog {
     hwnd: HWND,
     draft: Settings,
     style_combo: HWND,
     sound_combo: HWND,
     hotkey_items: Vec<(Hotkey, HWND)>,
+    child_hwnds: Vec<HWND>,
+    tab_order: Vec<HWND>,
     size_slider: HWND,
     volume_slider: HWND,
     size_label: HWND,
@@ -975,21 +1058,23 @@ impl SettingsDialog {
             );
 
             let creation_error = RefCell::new(None::<String>);
-            let child = |class: PCWSTR,
-                         text: &str,
-                         style: WINDOW_STYLE,
-                         x: i32,
-                         y: i32,
-                         w: i32,
-                         h: i32,
-                         id: usize| {
+            let mut child_hwnds = Vec::new();
+            let mut tab_order = Vec::new();
+            let mut child = |class: PCWSTR,
+                             text: &str,
+                             style: WINDOW_STYLE,
+                             x: i32,
+                             y: i32,
+                             w: i32,
+                             h: i32,
+                             id: usize| {
                 let label = wide_text(text);
                 let tab_stop = if id == 0 {
                     WINDOW_STYLE::default()
                 } else {
                     WS_TABSTOP
                 };
-                match CreateWindowExW(
+                let control = match CreateWindowExW(
                     WINDOW_EX_STYLE::default(),
                     class,
                     PCWSTR(label.as_ptr()),
@@ -1012,7 +1097,12 @@ impl SettingsDialog {
                             Some(format!("Could not create Settings control: {error:?}"));
                         HWND::default()
                     }
+                };
+                child_hwnds.push(control);
+                if id != 0 {
+                    tab_order.push(control);
                 }
+                control
             };
 
             child(
@@ -1042,7 +1132,7 @@ impl SettingsDialog {
                 152,
                 38,
                 300,
-                180,
+                24,
                 ID_STYLE_COMBO,
             );
             for style in HAND_STYLES {
@@ -1054,7 +1144,6 @@ impl SettingsDialog {
                     LPARAM(label.as_ptr() as isize),
                 );
             }
-            set_combo_rows(style_combo, 8);
             child(
                 w!("Static"),
                 "Hand Size",
@@ -1113,7 +1202,7 @@ impl SettingsDialog {
                 152,
                 162,
                 300,
-                180,
+                24,
                 ID_SOUND_COMBO,
             );
             let sound_labels: Vec<String> = menu_bindings()
@@ -1130,7 +1219,6 @@ impl SettingsDialog {
                     LPARAM(text.as_ptr() as isize),
                 );
             }
-            set_combo_rows(sound_combo, 8);
             child(
                 w!("Static"),
                 "Volume",
@@ -1239,6 +1327,8 @@ impl SettingsDialog {
                 style_combo,
                 sound_combo,
                 hotkey_items,
+                child_hwnds,
+                tab_order,
                 size_slider,
                 volume_slider,
                 size_label,
@@ -1413,6 +1503,34 @@ impl SettingsDialog {
         Self::set_text(self.size_label, &format!("{}%", self.draft.scale_pct));
         Self::set_text(self.volume_label, &format!("{}%", self.draft.volume));
         Event::SettingsChanged(self.draft)
+    }
+
+    fn advance_focus(&self, reverse: bool) {
+        if self.tab_order.is_empty() {
+            return;
+        }
+        unsafe {
+            let current = GetFocus();
+            let index = self
+                .tab_order
+                .iter()
+                .position(|&hwnd| hwnd == current)
+                .unwrap_or(0);
+            let step = if reverse { self.tab_order.len() - 1 } else { 1 };
+            let next = (index + step) % self.tab_order.len();
+            let _ = SetFocus(self.tab_order[next]);
+        }
+    }
+
+    fn set_theme(&self, dark: bool) {
+        allow_dark_mode(self.hwnd, dark);
+        for hwnd in &self.child_hwnds {
+            allow_dark_mode(*hwnd, dark);
+        }
+        set_title_bar_theme(self.hwnd, dark);
+        unsafe {
+            let _ = InvalidateRect(self.hwnd, None, true);
+        }
     }
 
     fn refresh(&mut self, settings: Settings) {
@@ -1945,6 +2063,16 @@ impl Win32Platform {
                 }
                 ID_RESTORE_DEFAULTS => return SettingsMessage::Event(dialog.restore_defaults()),
                 ID_STYLE_COMBO | ID_SOUND_COMBO => {
+                    let notification = (msg.wParam.0 >> 16) & 0xFFFF;
+                    if notification == CBN_DROPDOWN as usize {
+                        let combo = if id == ID_STYLE_COMBO {
+                            dialog.style_combo
+                        } else {
+                            dialog.sound_combo
+                        };
+                        set_combo_list_rows(combo, 8);
+                        return SettingsMessage::Handled;
+                    }
                     return SettingsMessage::Event(dialog.read_controls());
                 }
                 id if dialog.hotkey_control(id).is_some() => {
@@ -1993,6 +2121,16 @@ impl Win32Platform {
         SettingsMessage::Ignored
     }
 
+    fn apply_theme(&mut self) {
+        let dark = apps_use_dark_mode();
+        if let Some(dialog) = &self.settings_dialog {
+            dialog.set_theme(dark);
+        }
+        if let Some(status) = &mut self.status {
+            status.set_theme(dark);
+        }
+    }
+
     fn collect_pending(&mut self) {
         if let Some(rect) = self.controls.tray_rect() {
             *TRAY_RECT.lock().unwrap_or_else(|error| error.into_inner()) = rect;
@@ -2026,10 +2164,35 @@ impl Platform for Win32Platform {
                 return None;
             }
 
+            if matches!(
+                self.msg.message,
+                WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED
+            ) {
+                self.apply_theme();
+                continue;
+            }
+
             if self.msg.message == WM_HOTKEY && !HOTKEY_CAPTURE_ACTIVE.load(Ordering::SeqCst) {
                 if let Some(hotkey) = hotkey_from_wparam(self.msg.wParam) {
                     self.collect_pending();
                     return Some(Event::Hotkey(hotkey));
+                }
+            }
+
+            if self.msg.message == WM_KEYDOWN {
+                if let Some(dialog) = &self.settings_dialog {
+                    if dialog.tab_order.contains(&self.msg.hwnd) {
+                        let vk = self.msg.wParam.0 as u32;
+                        if vk == VK_TAB.0 as u32 {
+                            let reverse = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
+                            dialog.advance_focus(reverse);
+                            continue;
+                        }
+                        if vk == 0x0D {
+                            dialog.close();
+                            continue;
+                        }
+                    }
                 }
             }
 
@@ -2040,12 +2203,6 @@ impl Platform for Win32Platform {
                 }
                 SettingsMessage::Handled => continue,
                 SettingsMessage::Ignored => {}
-            }
-
-            if let Some(dialog) = &self.settings_dialog {
-                if unsafe { IsDialogMessageW(dialog.hwnd, &self.msg) }.as_bool() {
-                    continue;
-                }
             }
 
             unsafe {
@@ -2169,6 +2326,7 @@ impl Platform for Win32Platform {
                         }
                     }
                 }
+                self.apply_theme();
                 let settings = self.state.settings();
                 if let Some(dialog) = &mut self.settings_dialog {
                     dialog.reset(settings);
@@ -2291,6 +2449,7 @@ fn main() {
             Some((settings_class, instance)),
         );
         let mut app = App::new(state);
+        platform.apply_theme();
 
         app.handle(Event::Start, &mut platform);
         app.run(&mut platform);
@@ -2304,6 +2463,12 @@ mod tests {
     use std::time::Duration;
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+
+    #[test]
+    fn colorref_to_rgb_reads_bgr_order() {
+        assert_eq!(colorref_to_rgb(0x00804020), (0x20, 0x40, 0x80));
+        assert_eq!(colorref_to_rgb(0x00FFFFFF), (255, 255, 255));
+    }
 
     #[test]
     fn hotkey_tables_stay_parallel() {

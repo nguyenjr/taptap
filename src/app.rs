@@ -40,6 +40,9 @@ impl App {
                 platform.emit(Effect::InstallMouseHook);
                 platform.emit(Effect::HideSystemCursors);
                 platform.emit(Effect::StartRenderThread);
+                if cfg!(debug_assertions) && std::env::var_os("TAPTAP_OPEN_SETTINGS").is_some() {
+                    platform.emit(Effect::OpenSettings);
+                }
             }
             Event::Hotkey(hotkey) => {
                 let command = match hotkey {
