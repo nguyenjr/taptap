@@ -90,13 +90,14 @@ fn resize_combo_dropdown(combo: HWND) {
         SendMessageW(combo, CB_SETDROPPEDWIDTH, WPARAM(width as usize), LPARAM(0));
 
         let visible_rows = count.clamp(1, 8);
+        let height = item_height * visible_rows as i32 - 2;
         let _ = SetWindowPos(
             list,
             None,
             0,
             0,
             width,
-            item_height * visible_rows as i32 + 2,
+            height,
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
         );
         let _ = InvalidateRect(list, None, true);
