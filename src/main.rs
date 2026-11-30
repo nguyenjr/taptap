@@ -64,8 +64,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-fn set_combo_list_rows(combo: HWND, rows: usize) {
+fn resize_combo_dropdown(combo: HWND) {
     unsafe {
+        let count = SendMessageW(combo, CB_GETCOUNT, WPARAM(0), LPARAM(0))
+            .0
+            .max(0) as usize;
         let item_height = SendMessageW(combo, CB_GETITEMHEIGHT, WPARAM(0), LPARAM(0))
             .0
             .max(16) as i32;
@@ -79,19 +82,25 @@ fn set_combo_list_rows(combo: HWND, rows: usize) {
         })() else {
             return;
         };
-        let mut rect = RECT::default();
-        if GetWindowRect(list, &mut rect).is_err() {
+        let mut combo_rect = RECT::default();
+        if GetWindowRect(combo, &mut combo_rect).is_err() {
             return;
         }
+        let width = combo_rect.right - combo_rect.left;
+        SendMessageW(combo, CB_SETDROPPEDWIDTH, WPARAM(width as usize), LPARAM(0));
+
+        let visible_rows = count.clamp(1, 8);
         let _ = SetWindowPos(
             list,
             None,
             0,
             0,
-            rect.right - rect.left,
-            item_height * rows as i32 + 2,
+            width,
+            item_height * visible_rows as i32 + 2,
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
         );
+        let _ = InvalidateRect(list, None, true);
+        let _ = InvalidateRect(combo, None, true);
     }
 }
 
@@ -2070,7 +2079,7 @@ impl Win32Platform {
                         } else {
                             dialog.sound_combo
                         };
-                        set_combo_list_rows(combo, 8);
+                        resize_combo_dropdown(combo);
                         return SettingsMessage::Handled;
                     }
                     return SettingsMessage::Event(dialog.read_controls());
