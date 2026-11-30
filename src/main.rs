@@ -17,46 +17,100 @@ use hand_art::{glove_markup, HandArtParams, HandStyle, HAND_STYLES};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use overlay_state::{OverlayState, OverlayStateSnapshot};
 use physics_render::{PokeAnimator, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y};
-use platform::{Effect, Event, Hotkey, MenuAction, MouseButtonEvent, NotifyKind, Platform};
+use platform::{
+    Effect, Event, Hotkey, MenuAction, MouseButtonEvent, NotifyKind, Platform, HOTKEYS, HOTKEY_IDS,
+};
 use resvg::usvg::{Options, Tree};
-use settings::{Settings, SoundPreset};
+use settings::{
+    format_hotkey_spec, format_modifiers, modifier_flag_for_key, HotkeyMap, HotkeySpec, Modifiers,
+    Settings, SoundPreset, MODIFIER_KEYS,
+};
+use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Transform};
 use tray_icon::{Icon, TrayIconBuilder};
-use windows::core::{w, PCWSTR};
+use windows::core::{w, PCSTR, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, COLORREF, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM,
     LRESULT, POINT, RECT, SIZE, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GetDC,
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject, SetBkMode,
-    SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY, DIB_RGB_COLORS,
-    DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, HBITMAP, HDC, HFONT, HGDIOBJ,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS,
-    TRANSPARENT,
+    GetMonitorInfoW, GetSysColor, InvalidateRect, MonitorFromPoint, MonitorFromWindow, ReleaseDC,
+    SelectObject, SetBkMode, SetTextColor, ValidateRect, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, COLOR_BTNTEXT,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE,
+    DT_VCENTER, FF_DONTCARE, FW_BOLD, HBITMAP, HDC, HFONT, HGDIOBJ, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Controls::{
+    GetComboBoxInfo, InitCommonControlsEx, COMBOBOXINFO, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX,
+    TBM_SETPOS, TBM_SETRANGE, TBS_AUTOTICKS,
+};
 use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_OEM_MINUS, VK_OEM_PLUS,
+    GetFocus, GetKeyState, RegisterHotKey, SetFocus, UnregisterHotKey, HOT_KEY_MODIFIERS,
+    MOD_NOREPEAT, VK_ESCAPE, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+fn resize_combo_dropdown(combo: HWND) {
+    unsafe {
+        let count = SendMessageW(combo, CB_GETCOUNT, WPARAM(0), LPARAM(0))
+            .0
+            .max(0) as usize;
+        let item_height = SendMessageW(combo, CB_GETITEMHEIGHT, WPARAM(0), LPARAM(0))
+            .0
+            .max(16) as i32;
+        let Ok(list) = (|| -> Result<HWND, windows::core::Error> {
+            let mut info = COMBOBOXINFO {
+                cbSize: std::mem::size_of::<COMBOBOXINFO>() as u32,
+                ..Default::default()
+            };
+            GetComboBoxInfo(combo, &mut info)?;
+            Ok(info.hwndList)
+        })() else {
+            return;
+        };
+        let mut combo_rect = RECT::default();
+        if GetWindowRect(combo, &mut combo_rect).is_err() {
+            return;
+        }
+        let width = combo_rect.right - combo_rect.left;
+        SendMessageW(combo, CB_SETDROPPEDWIDTH, WPARAM(width as usize), LPARAM(0));
+
+        let visible_rows = count.clamp(1, 8);
+        let height = item_height * visible_rows as i32 - 2;
+        let _ = SetWindowPos(
+            list,
+            None,
+            0,
+            0,
+            width,
+            height,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        let _ = InvalidateRect(list, None, true);
+        let _ = InvalidateRect(combo, None, true);
+    }
+}
 
 #[derive(Clone, Copy)]
 enum InputEvent {
     LeftDown,
     LeftUp,
     RightEvent,
+    PreviewClickSound(SoundPreset),
 }
 
 struct HookContext {
@@ -100,55 +154,116 @@ impl HookContext {
 
 struct HotkeyBinding {
     hotkey: Hotkey,
-    id: i32,
-    vk: u32,
     label: &'static str,
     menu_label: &'static str,
-    shortcut: &'static str,
+}
+
+impl HotkeyBinding {
+    fn display_label(&self, map: HotkeyMap) -> String {
+        fill_hotkey_template(self.label, map, self.hotkey)
+    }
+
+    fn display_menu_label(&self, map: HotkeyMap) -> String {
+        fill_hotkey_template(self.menu_label, map, self.hotkey)
+    }
+}
+
+fn fill_hotkey_template(template: &str, map: HotkeyMap, hotkey: Hotkey) -> String {
+    template.replacen("{}", &format_hotkey_spec(map.spec(hotkey)), 1)
 }
 
 const HOTKEY_BINDINGS: [HotkeyBinding; 5] = [
     HotkeyBinding {
         hotkey: Hotkey::ToggleActive,
-        id: 1,
-        vk: 0x50,
-        label: "Active (Ctrl+Shift+P)",
-        menu_label: "Active (Ctrl+Shift+P)",
-        shortcut: "Ctrl+Shift+P",
+        label: "Active ({})",
+        menu_label: "Active ({})",
     },
     HotkeyBinding {
         hotkey: Hotkey::TogglePresentation,
-        id: 2,
-        vk: 0x4D,
-        label: "Presentation Mode (Ctrl+Shift+M)",
-        menu_label: "Presentation Mode (Ctrl+Shift+M)",
-        shortcut: "Ctrl+Shift+M",
+        label: "Presentation Mode ({})",
+        menu_label: "Presentation Mode ({})",
     },
     HotkeyBinding {
         hotkey: Hotkey::Quit,
-        id: 3,
-        vk: 0x51,
-        label: "Quit (Ctrl+Shift+Q)",
-        menu_label: "Quit (Ctrl+Shift+Q)",
-        shortcut: "Ctrl+Shift+Q",
+        label: "Quit ({})",
+        menu_label: "Quit ({})",
     },
     HotkeyBinding {
         hotkey: Hotkey::ScaleUp,
-        id: 4,
-        vk: VK_OEM_PLUS.0 as u32,
-        label: "Increase Size (Ctrl+Shift+=)",
-        menu_label: "Increase Size (+10%) [Ctrl+Shift+=]",
-        shortcut: "Ctrl+Shift+=",
+        label: "Increase Size ({})",
+        menu_label: "Increase Size (+10%) [{}]",
     },
     HotkeyBinding {
         hotkey: Hotkey::ScaleDown,
-        id: 5,
-        vk: VK_OEM_MINUS.0 as u32,
-        label: "Decrease Size (Ctrl+Shift+-)",
-        menu_label: "Decrease Size (-10%) [Ctrl+Shift+-]",
-        shortcut: "Ctrl+Shift+-",
+        label: "Decrease Size ({})",
+        menu_label: "Decrease Size (-10%) [{}]",
     },
 ];
+
+fn cursor_hiding_enabled() -> bool {
+    !cfg!(debug_assertions) || std::env::var_os("TAPTAP_NO_HIDE_CURSOR").is_none()
+}
+
+fn colorref_to_rgb(color: u32) -> (u8, u8, u8) {
+    (
+        (color & 0xFF) as u8,
+        ((color >> 8) & 0xFF) as u8,
+        ((color >> 16) & 0xFF) as u8,
+    )
+}
+
+type ShouldAppsUseDarkMode = unsafe extern "system" fn() -> i32;
+type SetPreferredAppMode = unsafe extern "system" fn(i32) -> i32;
+type AllowDarkModeForWindow = unsafe extern "system" fn(HWND, i32) -> i32;
+
+fn uxtheme_proc<T>(ordinal: usize) -> Option<T> {
+    unsafe {
+        let library = LoadLibraryW(w!("uxtheme.dll")).ok()?;
+        let address = GetProcAddress(library, PCSTR(ordinal as *const u8))?;
+        Some(std::mem::transmute_copy::<
+            unsafe extern "system" fn() -> isize,
+            T,
+        >(&address))
+    }
+}
+
+fn apps_use_dark_mode() -> bool {
+    static QUERY: OnceLock<Option<ShouldAppsUseDarkMode>> = OnceLock::new();
+    QUERY
+        .get_or_init(|| uxtheme_proc(132))
+        .map(|query| unsafe { query() != 0 })
+        .unwrap_or(false)
+}
+
+fn allow_dark_mode(hwnd: HWND, dark: bool) {
+    static PREFERRED: OnceLock<Option<SetPreferredAppMode>> = OnceLock::new();
+    static PREFERRED_SET: Once = Once::new();
+    static ALLOW: OnceLock<Option<AllowDarkModeForWindow>> = OnceLock::new();
+    PREFERRED_SET.call_once(|| {
+        if let Some(preferred) = PREFERRED.get_or_init(|| uxtheme_proc(135)) {
+            unsafe {
+                preferred(1);
+            }
+        }
+    });
+    if let Some(allow) = ALLOW.get_or_init(|| uxtheme_proc(133)) {
+        unsafe {
+            allow(hwnd, dark as i32);
+        }
+    }
+}
+
+fn set_title_bar_theme(hwnd: HWND, dark: bool) {
+    let value: i32 = dark as i32;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &value as *const i32 as *const std::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
 
 fn notify_caption(kind: NotifyKind) -> &'static str {
     match kind {
@@ -179,10 +294,10 @@ fn duplicate_launch_message() -> &'static str {
     "TapTap is already running."
 }
 
-fn status_text() -> String {
+fn status_text(hotkeys: HotkeyMap) -> String {
     format!(
         "Presentation Mode — clicks suppressed · {} to exit",
-        hotkey_binding(Hotkey::TogglePresentation).shortcut
+        format_hotkey_spec(hotkeys.spec(Hotkey::TogglePresentation))
     )
 }
 
@@ -212,13 +327,13 @@ struct MenuBinding {
 }
 
 impl MenuBinding {
-    fn label(&self) -> &str {
+    fn label(&self) -> String {
         if let Some(hotkey) = self.hotkey {
-            return hotkey_binding(hotkey).menu_label;
+            return hotkey_binding(hotkey).display_menu_label(HotkeyMap::default());
         }
         match self.action {
-            MenuAction::SetHand(style) => style.binding().label,
-            _ => self.label.expect("menu item has a label"),
+            MenuAction::SetHand(style) => style.binding().label.to_string(),
+            _ => self.label.expect("menu item has a label").to_string(),
         }
     }
 }
@@ -254,6 +369,14 @@ fn menu_bindings() -> Vec<MenuBinding> {
             label: None,
             hotkey: Some(Hotkey::ScaleDown),
             action: MenuAction::ScaleDown,
+            group: MenuGroup::Root,
+            checked: false,
+        },
+        MenuBinding {
+            id: "settings",
+            label: Some("Settings…"),
+            hotkey: None,
+            action: MenuAction::OpenSettings,
             group: MenuGroup::Root,
             checked: false,
         },
@@ -425,6 +548,23 @@ unsafe extern "system" fn wnd_proc(
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
+unsafe extern "system" fn settings_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_PAINT {
+        let _ = ValidateRect(hwnd, None);
+        return LRESULT(0);
+    }
+    if matches!(msg, WM_COMMAND | WM_HSCROLL | WM_CLOSE) {
+        let _ = PostMessageW(hwnd, WM_APP + msg, wparam, lparam);
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
 unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         let Some(ctx) = HOOK_STATE.get() else {
@@ -459,7 +599,9 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
             unsafe {
                 let _ = PostMessageW(HWND(ctx.hwnd_raw as *mut _), WM_APP, WPARAM(0), LPARAM(0));
             }
-            if ctx.state.suppresses_clicks() {
+            if ctx.state.suppresses_clicks()
+                && !click_allowed_in_presentation(hook_struct.pt.x, hook_struct.pt.y)
+            {
                 return LRESULT(1);
             }
         }
@@ -543,10 +685,11 @@ struct StatusWindow {
     dst_pt: POINT,
     size: SIZE,
     blend: BLENDFUNCTION,
+    hotkeys: HotkeyMap,
 }
 
 impl StatusWindow {
-    fn new(class_name: PCWSTR, instance: HINSTANCE) -> Result<Self, String> {
+    fn new(class_name: PCWSTR, instance: HINSTANCE, hotkeys: HotkeyMap) -> Result<Self, String> {
         unsafe {
             let monitor = MonitorFromWindow(None, MONITOR_DEFAULTTOPRIMARY);
             let mut monitor_info = MONITORINFO {
@@ -670,8 +813,18 @@ impl StatusWindow {
                     SourceConstantAlpha: 255,
                     AlphaFormat: AC_SRC_ALPHA as u8,
                 },
+                hotkeys,
             })
         }
+    }
+
+    fn set_hotkeys(&mut self, hotkeys: HotkeyMap) {
+        self.hotkeys = hotkeys;
+    }
+
+    fn set_theme(&mut self, dark: bool) {
+        allow_dark_mode(self.hwnd, dark);
+        self.render();
     }
 
     fn render(&mut self) {
@@ -679,7 +832,7 @@ impl StatusWindow {
         let byte_count = pixel_count * 4;
         unsafe {
             std::ptr::write_bytes(self.bits_ptr, 0, byte_count);
-            let mut text: Vec<u16> = status_text().encode_utf16().collect();
+            let mut text: Vec<u16> = status_text(self.hotkeys).encode_utf16().collect();
             let padding = (self.height / 5) as i32;
             let mut text_rect = RECT {
                 left: padding,
@@ -687,7 +840,7 @@ impl StatusWindow {
                 right: self.width as i32 - padding,
                 bottom: self.height as i32,
             };
-            SetTextColor(self.mem_dc, COLORREF(0x00FFFFFF));
+            SetTextColor(self.mem_dc, COLORREF(GetSysColor(COLOR_BTNTEXT)));
             SetBkMode(self.mem_dc, TRANSPARENT);
             DrawTextW(
                 self.mem_dc,
@@ -706,7 +859,8 @@ impl StatusWindow {
                 (self.height as f32) * 0.28,
             ) {
                 let mut paint = Paint::default();
-                paint.set_color_rgba8(18, 18, 26, 215);
+                let (red, green, blue) = colorref_to_rgb(GetSysColor(COLOR_BTNFACE));
+                paint.set_color_rgba8(red, green, blue, 215);
                 paint.anti_alias = true;
                 pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::default(), None);
             }
@@ -765,6 +919,671 @@ impl Drop for StatusWindow {
             let _ = DeleteObject(self.hbitmap);
             let _ = DeleteDC(self.mem_dc);
             let _ = ReleaseDC(None, self.screen_dc);
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+static HOTKEY_CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static SETTINGS_DIALOG_HWND: AtomicIsize = AtomicIsize::new(0);
+static TRAY_RECT: Mutex<RECT> = Mutex::new(RECT {
+    left: 0,
+    top: 0,
+    right: 0,
+    bottom: 0,
+});
+static COMMON_CONTROLS: Once = Once::new();
+
+const ID_CLOSE: usize = 2001;
+const ID_RESTORE_DEFAULTS: usize = 2004;
+const ID_STYLE_COMBO: usize = 2100;
+const ID_SOUND_COMBO: usize = 2101;
+const ID_HOTKEY_BASE: usize = 2300;
+const ID_SIZE_SLIDER: usize = 2401;
+const ID_VOLUME_SLIDER: usize = 2402;
+const ID_SIZE_LABEL: usize = 2501;
+const ID_VOLUME_LABEL: usize = 2502;
+const ID_WARNING: usize = 2503;
+
+fn wide_text(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn click_allowed_in_presentation(x: i32, y: i32) -> bool {
+    let raw = SETTINGS_DIALOG_HWND.load(Ordering::SeqCst);
+    if raw != 0 {
+        let hwnd = HWND(raw as *mut _);
+        if hwnd != HWND::default() {
+            unsafe {
+                let mut rect = RECT::default();
+                if GetWindowRect(hwnd, &mut rect).is_ok()
+                    && x >= rect.left
+                    && x < rect.right
+                    && y >= rect.top
+                    && y < rect.bottom
+                {
+                    return true;
+                }
+            }
+        }
+    }
+
+    let tray = TRAY_RECT.lock().unwrap_or_else(|error| error.into_inner());
+    x >= tray.left && x < tray.right && y >= tray.top && y < tray.bottom
+}
+
+enum SettingsMessage {
+    Ignored,
+    Handled,
+    Event(Event),
+}
+
+struct SettingsDialog {
+    hwnd: HWND,
+    draft: Settings,
+    style_combo: HWND,
+    sound_combo: HWND,
+    hotkey_items: Vec<(Hotkey, HWND)>,
+    child_hwnds: Vec<HWND>,
+    tab_order: Vec<HWND>,
+    size_slider: HWND,
+    volume_slider: HWND,
+    size_label: HWND,
+    volume_label: HWND,
+    warning: HWND,
+    font: HFONT,
+    capturing: Option<Hotkey>,
+    capture_mods: Modifiers,
+}
+
+impl SettingsDialog {
+    fn new(class_name: PCWSTR, instance: HINSTANCE, original: Settings) -> Result<Self, String> {
+        COMMON_CONTROLS.call_once(|| unsafe {
+            let info = INITCOMMONCONTROLSEX {
+                dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+                dwICC: ICC_BAR_CLASSES,
+            };
+            let _ = InitCommonControlsEx(&info);
+        });
+
+        unsafe {
+            let monitor = MonitorFromWindow(None, MONITOR_DEFAULTTOPRIMARY);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+                return Err("Could not locate the primary display.".to_string());
+            }
+            let work = info.rcWork;
+            let dpi =
+                query_monitor_dpi_scale((work.left + work.right) / 2, (work.top + work.bottom) / 2);
+            let scale = |value: i32| (value as f32 * dpi) as i32;
+            let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+            let ex_style = WINDOW_EX_STYLE::default();
+            let mut rect = RECT {
+                left: 0,
+                top: 0,
+                right: scale(600),
+                bottom: scale(560),
+            };
+            AdjustWindowRectEx(&mut rect, style, false, ex_style)
+                .map_err(|error| format!("Could not size Settings window: {error:?}"))?;
+            let outer_width = rect.right - rect.left;
+            let outer_height = rect.bottom - rect.top;
+            let x = work.left + (work.right - work.left - outer_width) / 2;
+            let y = work.top + (work.bottom - work.top - outer_height) / 2;
+
+            let hwnd = CreateWindowExW(
+                ex_style,
+                class_name,
+                w!("TapTap Settings"),
+                style,
+                x,
+                y,
+                outer_width,
+                outer_height,
+                None,
+                None,
+                instance,
+                None,
+            )
+            .map_err(|error| format!("Could not create Settings window: {error:?}"))?;
+
+            let font = CreateFontW(
+                (14.0 * dpi) as i32,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET.0 as u32,
+                OUT_DEFAULT_PRECIS.0 as u32,
+                CLIP_DEFAULT_PRECIS.0 as u32,
+                DEFAULT_QUALITY.0 as u32,
+                (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+                w!("Segoe UI"),
+            );
+
+            let creation_error = RefCell::new(None::<String>);
+            let mut child_hwnds = Vec::new();
+            let mut tab_order = Vec::new();
+            let mut child = |class: PCWSTR,
+                             text: &str,
+                             style: WINDOW_STYLE,
+                             x: i32,
+                             y: i32,
+                             w: i32,
+                             h: i32,
+                             id: usize| {
+                let label = wide_text(text);
+                let tab_stop = if id == 0 {
+                    WINDOW_STYLE::default()
+                } else {
+                    WS_TABSTOP
+                };
+                let control = match CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    class,
+                    PCWSTR(label.as_ptr()),
+                    WS_CHILD | WS_VISIBLE | tab_stop | style,
+                    scale(x),
+                    scale(y),
+                    scale(w),
+                    scale(h),
+                    hwnd,
+                    HMENU(id as *mut _),
+                    instance,
+                    None,
+                ) {
+                    Ok(control) => {
+                        SendMessageW(control, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+                        control
+                    }
+                    Err(error) => {
+                        *creation_error.borrow_mut() =
+                            Some(format!("Could not create Settings control: {error:?}"));
+                        HWND::default()
+                    }
+                };
+                child_hwnds.push(control);
+                if id != 0 {
+                    tab_order.push(control);
+                }
+                control
+            };
+
+            child(
+                w!("Button"),
+                "Hand",
+                WINDOW_STYLE(BS_GROUPBOX as u32),
+                16,
+                16,
+                568,
+                112,
+                0,
+            );
+            child(
+                w!("Static"),
+                "Hand Style",
+                WINDOW_STYLE::default(),
+                32,
+                44,
+                110,
+                20,
+                0,
+            );
+            let style_combo = child(
+                w!("ComboBox"),
+                "",
+                WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
+                152,
+                38,
+                300,
+                24,
+                ID_STYLE_COMBO,
+            );
+            for style in HAND_STYLES {
+                let label = wide_text(style.label);
+                SendMessageW(
+                    style_combo,
+                    CB_ADDSTRING,
+                    WPARAM(0),
+                    LPARAM(label.as_ptr() as isize),
+                );
+            }
+            child(
+                w!("Static"),
+                "Hand Size",
+                WINDOW_STYLE::default(),
+                32,
+                84,
+                110,
+                20,
+                0,
+            );
+            let size_slider = child(
+                w!("msctls_trackbar32"),
+                "",
+                WINDOW_STYLE(TBS_AUTOTICKS),
+                152,
+                78,
+                300,
+                24,
+                ID_SIZE_SLIDER,
+            );
+            let size_label = child(
+                w!("Static"),
+                "100%",
+                WINDOW_STYLE::default(),
+                464,
+                84,
+                104,
+                20,
+                ID_SIZE_LABEL,
+            );
+
+            child(
+                w!("Button"),
+                "Sound",
+                WINDOW_STYLE(BS_GROUPBOX as u32),
+                16,
+                140,
+                568,
+                112,
+                0,
+            );
+            child(
+                w!("Static"),
+                "Click Sound",
+                WINDOW_STYLE::default(),
+                32,
+                168,
+                110,
+                20,
+                0,
+            );
+            let sound_combo = child(
+                w!("ComboBox"),
+                "",
+                WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
+                152,
+                162,
+                300,
+                24,
+                ID_SOUND_COMBO,
+            );
+            let sound_labels: Vec<String> = menu_bindings()
+                .into_iter()
+                .filter(|binding| binding.group == MenuGroup::ClickSound)
+                .map(|binding| binding.label().to_string())
+                .collect();
+            for label in &sound_labels {
+                let text = wide_text(label);
+                SendMessageW(
+                    sound_combo,
+                    CB_ADDSTRING,
+                    WPARAM(0),
+                    LPARAM(text.as_ptr() as isize),
+                );
+            }
+            child(
+                w!("Static"),
+                "Volume",
+                WINDOW_STYLE::default(),
+                32,
+                208,
+                110,
+                20,
+                0,
+            );
+            let volume_slider = child(
+                w!("msctls_trackbar32"),
+                "",
+                WINDOW_STYLE(TBS_AUTOTICKS),
+                152,
+                202,
+                300,
+                24,
+                ID_VOLUME_SLIDER,
+            );
+            let volume_label = child(
+                w!("Static"),
+                "100%",
+                WINDOW_STYLE::default(),
+                464,
+                208,
+                104,
+                20,
+                ID_VOLUME_LABEL,
+            );
+
+            child(
+                w!("Button"),
+                "Hotkeys",
+                WINDOW_STYLE(BS_GROUPBOX as u32),
+                16,
+                264,
+                568,
+                200,
+                0,
+            );
+            let mut hotkey_items = Vec::new();
+            for (index, binding) in HOTKEY_BINDINGS.iter().enumerate() {
+                child(
+                    w!("Static"),
+                    binding.label,
+                    WINDOW_STYLE::default(),
+                    32,
+                    292 + (index as i32) * 32,
+                    180,
+                    22,
+                    0,
+                );
+                let button = child(
+                    w!("Button"),
+                    "",
+                    WINDOW_STYLE(BS_PUSHBUTTON as u32),
+                    232,
+                    290 + (index as i32) * 32,
+                    180,
+                    24,
+                    ID_HOTKEY_BASE + index,
+                );
+                hotkey_items.push((binding.hotkey, button));
+            }
+            let warning = child(
+                w!("Static"),
+                "",
+                WINDOW_STYLE::default(),
+                16,
+                476,
+                400,
+                20,
+                ID_WARNING,
+            );
+            child(
+                w!("Button"),
+                "Restore defaults",
+                WINDOW_STYLE(BS_PUSHBUTTON as u32),
+                312,
+                512,
+                128,
+                28,
+                ID_RESTORE_DEFAULTS,
+            );
+            child(
+                w!("Button"),
+                "Close",
+                WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
+                456,
+                512,
+                128,
+                28,
+                ID_CLOSE,
+            );
+
+            if let Some(error) = creation_error.borrow_mut().take() {
+                let _ = DeleteObject(font);
+                let _ = DestroyWindow(hwnd);
+                return Err(error);
+            }
+
+            let mut dialog = Self {
+                hwnd,
+                draft: original,
+                style_combo,
+                sound_combo,
+                hotkey_items,
+                child_hwnds,
+                tab_order,
+                size_slider,
+                volume_slider,
+                size_label,
+                volume_label,
+                warning,
+                font,
+                capturing: None,
+                capture_mods: Modifiers::default(),
+            };
+            dialog.sync_controls();
+            Ok(dialog)
+        }
+    }
+
+    fn hotkey_control(&self, id: usize) -> Option<(Hotkey, HWND)> {
+        let index = id.checked_sub(ID_HOTKEY_BASE)?;
+        Some((
+            HOTKEY_BINDINGS.get(index)?.hotkey,
+            self.hotkey_items.get(index)?.1,
+        ))
+    }
+
+    fn start_capture(&mut self, id: usize) {
+        let Some((hotkey, hwnd)) = self.hotkey_control(id) else {
+            return;
+        };
+        self.capturing = Some(hotkey);
+        self.capture_mods = Modifiers::default();
+        HOTKEY_CAPTURE_ACTIVE.store(true, Ordering::SeqCst);
+        Self::set_text(hwnd, "Press a key…");
+    }
+
+    fn cancel_capture(&mut self) {
+        self.capturing = None;
+        self.capture_mods = Modifiers::default();
+        HOTKEY_CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
+        self.sync_controls();
+    }
+
+    fn add_capture_modifier(&mut self, vk: u32) -> bool {
+        let Some(flag) = modifier_flag_for_key(vk) else {
+            return false;
+        };
+        self.capture_mods.insert(flag);
+        let prefix = format_modifiers(self.capture_mods);
+        let label = if prefix.is_empty() {
+            "Press a key…".to_string()
+        } else {
+            format!("{prefix}…")
+        };
+        if let Some(hotkey) = self.capturing {
+            if let Some((_, hwnd)) = self.hotkey_control(ID_HOTKEY_BASE + hotkey.index()) {
+                Self::set_text(hwnd, &label);
+            }
+        }
+        true
+    }
+
+    fn finish_capture(&mut self, vk: u32) -> Option<Event> {
+        let hotkey = self.capturing?;
+        let mut mods = self.capture_mods;
+        unsafe {
+            for (key, flag) in MODIFIER_KEYS {
+                if GetKeyState(key as i32) < 0 {
+                    mods.insert(flag);
+                }
+            }
+        }
+        let spec = HotkeySpec::new(mods.bits(), vk);
+        self.capturing = None;
+        self.capture_mods = Modifiers::default();
+        HOTKEY_CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
+        if let Some(other) = self.draft.hotkeys.conflicts(hotkey, spec) {
+            let label = hotkey_binding(other).display_label(self.draft.hotkeys);
+            Self::set_text(
+                self.warning,
+                &format!("Already assigned to {label}. Choose another combination."),
+            );
+            self.sync_controls();
+            return None;
+        }
+        Self::set_text(
+            self.warning,
+            if spec.mods.is_empty() {
+                "No modifier: this key may interfere with typing."
+            } else {
+                ""
+            },
+        );
+        self.draft.hotkeys.replace(hotkey, spec);
+        self.sync_controls();
+        Some(Event::SettingsChanged(self.draft))
+    }
+
+    fn restore_defaults(&mut self) -> Event {
+        self.draft = Settings::default();
+        Self::set_text(self.warning, "");
+        self.sync_controls();
+        Event::SettingsChanged(self.draft)
+    }
+
+    fn set_text(hwnd: HWND, text: &str) {
+        let label = wide_text(text);
+        unsafe {
+            let _ = SetWindowTextW(hwnd, PCWSTR(label.as_ptr()));
+        }
+    }
+
+    fn sync_controls(&mut self) {
+        unsafe {
+            SendMessageW(
+                self.size_slider,
+                TBM_SETRANGE,
+                WPARAM(1),
+                LPARAM((50u32 | (200u32 << 16)) as isize),
+            );
+            SendMessageW(
+                self.volume_slider,
+                TBM_SETRANGE,
+                WPARAM(1),
+                LPARAM((100u32 << 16) as isize),
+            );
+            SendMessageW(
+                self.size_slider,
+                TBM_SETPOS,
+                WPARAM(1),
+                LPARAM(self.draft.scale_pct as isize),
+            );
+            SendMessageW(
+                self.volume_slider,
+                TBM_SETPOS,
+                WPARAM(1),
+                LPARAM(self.draft.volume as isize),
+            );
+        }
+        Self::set_text(self.size_label, &format!("{}%", self.draft.scale_pct));
+        Self::set_text(self.volume_label, &format!("{}%", self.draft.volume));
+        unsafe {
+            SendMessageW(
+                self.style_combo,
+                CB_SETCURSEL,
+                WPARAM(self.draft.hand_style.as_index()),
+                LPARAM(0),
+            );
+            SendMessageW(
+                self.sound_combo,
+                CB_SETCURSEL,
+                WPARAM(self.draft.sound.as_u8() as usize),
+                LPARAM(0),
+            );
+        }
+        for (hotkey, hwnd) in &self.hotkey_items {
+            Self::set_text(*hwnd, &format_hotkey_spec(self.draft.hotkeys.spec(*hotkey)));
+        }
+    }
+
+    fn read_controls(&mut self) -> Event {
+        unsafe {
+            let index = SendMessageW(self.style_combo, CB_GETCURSEL, WPARAM(0), LPARAM(0));
+            if index.0 >= 0 {
+                self.draft.hand_style = HandStyle::from_index(index.0 as u8);
+            }
+            let index = SendMessageW(self.sound_combo, CB_GETCURSEL, WPARAM(0), LPARAM(0));
+            if index.0 >= 0 {
+                self.draft.sound = SoundPreset::from_u8(index.0 as u8);
+            }
+            let slider = SendMessageW(self.size_slider, 1024u32, WPARAM(0), LPARAM(0));
+            self.draft.scale_pct = (slider.0 as u32).clamp(50, 200);
+            let slider = SendMessageW(self.volume_slider, 1024u32, WPARAM(0), LPARAM(0));
+            self.draft.volume = (slider.0 as u8).clamp(0, 100);
+        }
+        Self::set_text(self.size_label, &format!("{}%", self.draft.scale_pct));
+        Self::set_text(self.volume_label, &format!("{}%", self.draft.volume));
+        Event::SettingsChanged(self.draft)
+    }
+
+    fn advance_focus(&self, reverse: bool) {
+        if self.tab_order.is_empty() {
+            return;
+        }
+        unsafe {
+            let current = GetFocus();
+            let index = self
+                .tab_order
+                .iter()
+                .position(|&hwnd| hwnd == current)
+                .unwrap_or(0);
+            let step = if reverse { self.tab_order.len() - 1 } else { 1 };
+            let next = (index + step) % self.tab_order.len();
+            let _ = SetFocus(self.tab_order[next]);
+        }
+    }
+
+    fn set_theme(&self, dark: bool) {
+        allow_dark_mode(self.hwnd, dark);
+        for hwnd in &self.child_hwnds {
+            allow_dark_mode(*hwnd, dark);
+        }
+        set_title_bar_theme(self.hwnd, dark);
+        unsafe {
+            let _ = InvalidateRect(self.hwnd, None, true);
+        }
+    }
+
+    fn refresh(&mut self, settings: Settings) {
+        if self.draft == settings {
+            return;
+        }
+        self.draft = settings;
+        self.sync_controls();
+    }
+
+    fn reset(&mut self, settings: Settings) {
+        self.draft = settings;
+        self.capturing = None;
+        self.capture_mods = Modifiers::default();
+        HOTKEY_CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
+        Self::set_text(self.warning, "");
+        self.sync_controls();
+    }
+
+    fn show(&mut self) {
+        SETTINGS_DIALOG_HWND.store(self.hwnd.0 as isize, Ordering::SeqCst);
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(self.hwnd);
+            let _ = SetFocus(self.style_combo);
+        }
+    }
+
+    fn close(&self) {
+        SETTINGS_DIALOG_HWND.store(0, Ordering::SeqCst);
+        HOTKEY_CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+}
+
+impl Drop for SettingsDialog {
+    fn drop(&mut self) {
+        SETTINGS_DIALOG_HWND.store(0, Ordering::SeqCst);
+        HOTKEY_CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
+        unsafe {
+            let _ = DeleteObject(self.font);
             let _ = DestroyWindow(self.hwnd);
         }
     }
@@ -874,6 +1693,10 @@ fn spawn_render_thread(
                         InputEvent::RightEvent => {
                             force_topmost = true;
                         }
+                        InputEvent::PreviewClickSound(preset) => {
+                            let volume = ctx.state.snapshot().volume;
+                            audio.play_poke(0.0, preset, volume);
+                        }
                     }
                 }
 
@@ -934,10 +1757,26 @@ fn spawn_render_thread(
     })
 }
 
+#[derive(Clone)]
+enum TrayHotkeyItem {
+    Check(CheckMenuItem),
+    Plain(MenuItem),
+}
+
+impl TrayHotkeyItem {
+    fn set_text(&self, text: String) {
+        match self {
+            Self::Check(item) => item.set_text(text),
+            Self::Plain(item) => item.set_text(text),
+        }
+    }
+}
+
 struct TrayControls {
-    _tray: tray_icon::TrayIcon,
+    tray: tray_icon::TrayIcon,
     item_active: CheckMenuItem,
     item_pres: CheckMenuItem,
+    hotkey_items: Vec<(Hotkey, TrayHotkeyItem)>,
     size_items: Vec<(u32, CheckMenuItem)>,
     hand_items: Vec<(HandStyle, CheckMenuItem)>,
     sound_items: Vec<(SoundPreset, CheckMenuItem)>,
@@ -960,6 +1799,21 @@ impl TrayControls {
         for (level, item) in &self.volume_items {
             item.set_checked(*level == snapshot.volume);
         }
+        for (hotkey, item) in &self.hotkey_items {
+            item.set_text(hotkey_binding(*hotkey).display_menu_label(snapshot.hotkeys));
+        }
+    }
+
+    fn tray_rect(&self) -> Option<RECT> {
+        let rect = self.tray.rect()?;
+        let left = rect.position.x as i32;
+        let top = rect.position.y as i32;
+        Some(RECT {
+            left,
+            top,
+            right: left + rect.size.width as i32,
+            bottom: top + rect.size.height as i32,
+        })
     }
 }
 
@@ -1029,13 +1883,31 @@ fn create_tray_icon() -> TrayControls {
         let _ = volume_submenu.append(item);
     }
 
+    let item_settings = plain_item(MenuAction::OpenSettings);
     let item_quit = plain_item(MenuAction::Quit);
+    let hotkey_items = vec![
+        (
+            Hotkey::ToggleActive,
+            TrayHotkeyItem::Check(item_active.clone()),
+        ),
+        (
+            Hotkey::TogglePresentation,
+            TrayHotkeyItem::Check(item_pres.clone()),
+        ),
+        (Hotkey::ScaleUp, TrayHotkeyItem::Plain(item_size_up.clone())),
+        (
+            Hotkey::ScaleDown,
+            TrayHotkeyItem::Plain(item_size_down.clone()),
+        ),
+        (Hotkey::Quit, TrayHotkeyItem::Plain(item_quit.clone())),
+    ];
 
     let _ = menu.append(&size_submenu);
     let _ = menu.append(&hand_submenu);
     let _ = menu.append(&sound_submenu);
     let _ = menu.append(&volume_submenu);
     let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&item_settings);
     let _ = menu.append(&item_quit);
 
     let icon_svg = format!(
@@ -1059,9 +1931,10 @@ fn create_tray_icon() -> TrayControls {
         .unwrap();
 
     TrayControls {
-        _tray: tray,
+        tray,
         item_active,
         item_pres,
+        hotkey_items,
         size_items,
         hand_items,
         sound_items,
@@ -1070,10 +1943,10 @@ fn create_tray_icon() -> TrayControls {
 }
 
 fn hotkey_from_wparam(wparam: WPARAM) -> Option<Hotkey> {
-    HOTKEY_BINDINGS
+    HOTKEY_IDS
         .iter()
-        .find(|binding| binding.id == wparam.0 as i32)
-        .map(|binding| binding.hotkey)
+        .position(|&id| id == wparam.0 as i32)
+        .map(|index| HOTKEYS[index])
 }
 
 fn menu_action(event: &MenuEvent) -> Option<MenuAction> {
@@ -1083,15 +1956,18 @@ fn menu_action(event: &MenuEvent) -> Option<MenuAction> {
         .map(|binding| binding.action)
 }
 
-fn register_hotkeys() -> Vec<String> {
-    let mods = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
+fn register_hotkeys(map: HotkeyMap) -> Vec<String> {
     let mut failures = Vec::new();
     unsafe {
         for binding in HOTKEY_BINDINGS {
-            if RegisterHotKey(None, binding.id, mods, binding.vk).is_err() {
+            let id = HOTKEY_IDS[binding.hotkey.index()];
+            let _ = UnregisterHotKey(None, id);
+            let spec = map.spec(binding.hotkey);
+            let mods = HOT_KEY_MODIFIERS(spec.mods.bits() | MOD_NOREPEAT.0);
+            if RegisterHotKey(None, id, mods, spec.vk).is_err() {
                 failures.push(format!(
                     "Could not register the shortcut: {}.",
-                    binding.label
+                    binding.display_label(map)
                 ));
             }
         }
@@ -1121,7 +1997,10 @@ struct Win32Platform {
     error_rx: Receiver<String>,
     error_tx: Sender<String>,
     startup_failures: Vec<String>,
+    started: bool,
     status: Option<StatusWindow>,
+    window_class: Option<(PCWSTR, HINSTANCE)>,
+    settings_dialog: Option<SettingsDialog>,
     hook: Option<HookGuard>,
     render_thread: Option<JoinHandle<()>>,
 }
@@ -1134,6 +2013,7 @@ impl Win32Platform {
         state: Arc<OverlayState>,
         status: Option<StatusWindow>,
         initial_failures: Vec<String>,
+        window_class: Option<(PCWSTR, HINSTANCE)>,
     ) -> Self {
         let (input_tx, input_rx) = unbounded();
         let (event_tx, event_rx) = unbounded::<Event>();
@@ -1161,13 +2041,110 @@ impl Win32Platform {
             error_rx,
             error_tx,
             startup_failures: initial_failures,
+            started: false,
             status,
+            window_class,
+            settings_dialog: None,
             hook: None,
             render_thread: None,
         }
     }
 
+    fn handle_settings_message(&mut self) -> SettingsMessage {
+        let Some(dialog) = self.settings_dialog.as_mut() else {
+            return SettingsMessage::Ignored;
+        };
+        let raw = self.msg;
+        let msg = if raw.message > WM_APP && raw.message < WM_APP + 0x1000 {
+            MSG {
+                message: raw.message - WM_APP,
+                ..raw
+            }
+        } else {
+            raw
+        };
+
+        if msg.message == WM_COMMAND && msg.hwnd == dialog.hwnd {
+            let id = msg.wParam.0 & 0xFFFF;
+            match id {
+                ID_CLOSE => {
+                    dialog.close();
+                    return SettingsMessage::Handled;
+                }
+                ID_RESTORE_DEFAULTS => return SettingsMessage::Event(dialog.restore_defaults()),
+                ID_STYLE_COMBO | ID_SOUND_COMBO => {
+                    let notification = (msg.wParam.0 >> 16) & 0xFFFF;
+                    if notification == CBN_DROPDOWN as usize {
+                        let combo = if id == ID_STYLE_COMBO {
+                            dialog.style_combo
+                        } else {
+                            dialog.sound_combo
+                        };
+                        resize_combo_dropdown(combo);
+                        return SettingsMessage::Handled;
+                    }
+                    return SettingsMessage::Event(dialog.read_controls());
+                }
+                id if dialog.hotkey_control(id).is_some() => {
+                    dialog.start_capture(id);
+                    return SettingsMessage::Handled;
+                }
+                _ => {}
+            }
+        }
+
+        if msg.message == WM_HSCROLL && msg.hwnd == dialog.hwnd {
+            return SettingsMessage::Event(dialog.read_controls());
+        }
+
+        if msg.message == WM_CLOSE && msg.hwnd == dialog.hwnd {
+            dialog.close();
+            return SettingsMessage::Handled;
+        }
+
+        if msg.message == WM_KEYDOWN
+            && dialog.capturing.is_some()
+            && dialog
+                .hotkey_items
+                .iter()
+                .any(|(_, hwnd)| *hwnd == msg.hwnd)
+        {
+            let vk = msg.wParam.0 as u32;
+            if vk == VK_ESCAPE.0 as u32 || vk == VK_TAB.0 as u32 {
+                let is_tab = vk == VK_TAB.0 as u32;
+                dialog.cancel_capture();
+                return if is_tab {
+                    SettingsMessage::Ignored
+                } else {
+                    SettingsMessage::Handled
+                };
+            }
+            if dialog.add_capture_modifier(vk) {
+                return SettingsMessage::Handled;
+            }
+            return match dialog.finish_capture(vk) {
+                Some(event) => SettingsMessage::Event(event),
+                None => SettingsMessage::Handled,
+            };
+        }
+
+        SettingsMessage::Ignored
+    }
+
+    fn apply_theme(&mut self) {
+        let dark = apps_use_dark_mode();
+        if let Some(dialog) = &self.settings_dialog {
+            dialog.set_theme(dark);
+        }
+        if let Some(status) = &mut self.status {
+            status.set_theme(dark);
+        }
+    }
+
     fn collect_pending(&mut self) {
+        if let Some(rect) = self.controls.tray_rect() {
+            *TRAY_RECT.lock().unwrap_or_else(|error| error.into_inner()) = rect;
+        }
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if let Some(action) = menu_action(&event) {
                 self.pending.push_back(Event::Menu(action));
@@ -1197,10 +2174,44 @@ impl Platform for Win32Platform {
                 return None;
             }
 
-            if self.msg.message == WM_HOTKEY {
+            if matches!(
+                self.msg.message,
+                WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED
+            ) {
+                self.apply_theme();
+                continue;
+            }
+
+            if self.msg.message == WM_HOTKEY && !HOTKEY_CAPTURE_ACTIVE.load(Ordering::SeqCst) {
                 if let Some(hotkey) = hotkey_from_wparam(self.msg.wParam) {
                     self.collect_pending();
                     return Some(Event::Hotkey(hotkey));
+                }
+            }
+
+            match self.handle_settings_message() {
+                SettingsMessage::Event(event) => {
+                    self.collect_pending();
+                    return Some(event);
+                }
+                SettingsMessage::Handled => continue,
+                SettingsMessage::Ignored => {}
+            }
+
+            if self.msg.message == WM_KEYDOWN {
+                if let Some(dialog) = &self.settings_dialog {
+                    if dialog.tab_order.contains(&self.msg.hwnd) {
+                        let vk = self.msg.wParam.0 as u32;
+                        if vk == VK_TAB.0 as u32 {
+                            let reverse = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
+                            dialog.advance_focus(reverse);
+                            continue;
+                        }
+                        if vk == 0x0D {
+                            dialog.close();
+                            continue;
+                        }
+                    }
                 }
             }
 
@@ -1218,14 +2229,18 @@ impl Platform for Win32Platform {
 
     fn emit(&mut self, effect: Effect) {
         match effect {
-            Effect::RegisterHotkeys => {
-                let failures = register_hotkeys();
+            Effect::RegisterHotkeys(map) => {
+                let failures = register_hotkeys(map);
                 if cfg!(debug_assertions) {
                     for failure in &failures {
                         eprintln!("TapTap: {failure}");
                     }
                 }
-                self.startup_failures.extend(failures);
+                if self.started && !failures.is_empty() {
+                    self.pending.push_back(Event::StartupFailed(failures));
+                } else {
+                    self.startup_failures.extend(failures);
+                }
             }
             Effect::InstallMouseHook => unsafe {
                 let instance = GetModuleHandleW(None).expect("Failed to get module handle");
@@ -1253,6 +2268,7 @@ impl Platform for Win32Platform {
                     let messages = std::mem::take(&mut self.startup_failures);
                     self.pending.push_back(Event::StartupFailed(messages));
                 }
+                self.started = true;
             }
             Effect::StopRenderThread => {
                 self.hook_ctx.running.store(false, Ordering::SeqCst);
@@ -1260,14 +2276,20 @@ impl Platform for Win32Platform {
                     let _ = handle.join();
                 }
             }
-            Effect::HideSystemCursors => cursor::hide_system_cursors(),
+            Effect::HideSystemCursors => {
+                if cursor_hiding_enabled() {
+                    cursor::hide_system_cursors();
+                }
+            }
             Effect::RestoreSystemCursors => cursor::restore_system_cursors(),
             Effect::StateChanged => {
                 let snapshot = self.state.snapshot();
                 self.controls.sync_all(snapshot);
                 unsafe {
                     if snapshot.active {
-                        cursor::hide_system_cursors();
+                        if cursor_hiding_enabled() {
+                            cursor::hide_system_cursors();
+                        }
                         let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                     } else {
                         cursor::restore_system_cursors();
@@ -1275,17 +2297,52 @@ impl Platform for Win32Platform {
                     }
                 }
                 if let Some(status) = &mut self.status {
+                    status.set_hotkeys(snapshot.hotkeys);
                     if snapshot.active && snapshot.presentation {
                         status.show();
                     } else {
                         status.hide();
                     }
                 }
+                if let Some(dialog) = &mut self.settings_dialog {
+                    dialog.refresh(self.state.settings());
+                }
             }
             Effect::PostQuit => unsafe {
                 PostQuitMessage(0);
             },
             Effect::Notify { kind, text } => notify_user(kind, &text),
+            Effect::PreviewClickSound(preset) => {
+                let _ = self
+                    .hook_ctx
+                    .input_tx
+                    .send(InputEvent::PreviewClickSound(preset));
+            }
+            Effect::OpenSettings => {
+                let Some((class_name, instance)) = self.window_class else {
+                    return;
+                };
+                if self.settings_dialog.is_none() {
+                    match SettingsDialog::new(class_name, instance, self.state.settings()) {
+                        Ok(dialog) => self.settings_dialog = Some(dialog),
+                        Err(error) => {
+                            if cfg!(debug_assertions) {
+                                eprintln!("TapTap: {error}");
+                            }
+                            self.pending.push_back(Event::StartupFailed(vec![
+                                "Could not open Settings.".to_string(),
+                            ]));
+                            return;
+                        }
+                    }
+                }
+                self.apply_theme();
+                let settings = self.state.settings();
+                if let Some(dialog) = &mut self.settings_dialog {
+                    dialog.reset(settings);
+                    dialog.show();
+                }
+            }
             Effect::LoadSettings => match Settings::load() {
                 Ok(settings) => self.pending.push_back(Event::SettingsLoaded(settings)),
                 Err(error) => {
@@ -1349,6 +2406,16 @@ fn main() {
         };
         RegisterClassExW(&wc);
 
+        let settings_class: PCWSTR = w!("TapTapSettingsWindowClass");
+        let settings_wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(settings_wnd_proc),
+            hInstance: instance,
+            lpszClassName: settings_class,
+            ..Default::default()
+        };
+        RegisterClassExW(&settings_wc);
+
         let ex_style =
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
 
@@ -1369,8 +2436,9 @@ fn main() {
         .expect("Failed to create overlay window");
 
         let controls = create_tray_icon();
+        let state = Arc::new(OverlayState::new());
         let mut initial_failures = Vec::new();
-        let status = match StatusWindow::new(class_name, instance) {
+        let status = match StatusWindow::new(class_name, instance, state.settings().hotkeys) {
             Ok(status) => Some(status),
             Err(error) => {
                 if cfg!(debug_assertions) {
@@ -1381,7 +2449,6 @@ fn main() {
                 None
             }
         };
-        let state = Arc::new(OverlayState::new());
         let mut platform = Win32Platform::new(
             hwnd,
             controls,
@@ -1389,8 +2456,10 @@ fn main() {
             state.clone(),
             status,
             initial_failures,
+            Some((settings_class, instance)),
         );
         let mut app = App::new(state);
+        platform.apply_theme();
 
         app.handle(Event::Start, &mut platform);
         app.run(&mut platform);
@@ -1406,17 +2475,48 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
 
     #[test]
+    fn colorref_to_rgb_reads_bgr_order() {
+        assert_eq!(colorref_to_rgb(0x00804020), (0x20, 0x40, 0x80));
+        assert_eq!(colorref_to_rgb(0x00FFFFFF), (255, 255, 255));
+    }
+
+    #[test]
+    fn hotkey_tables_stay_parallel() {
+        let defaults = HotkeyMap::default();
+        assert_eq!(HOTKEYS.len(), HOTKEY_BINDINGS.len());
+        assert_eq!(HOTKEYS.len(), HOTKEY_IDS.len());
+        assert_eq!(HOTKEYS.len(), defaults.specs.len());
+
+        for (index, binding) in HOTKEY_BINDINGS.iter().enumerate() {
+            assert_eq!(binding.hotkey, HOTKEYS[index]);
+            assert_eq!(HOTKEY_IDS[index], index as i32 + 1);
+            assert_eq!(binding.label.matches("{}").count(), 1);
+            assert_eq!(binding.menu_label.matches("{}").count(), 1);
+            let label = binding.display_label(defaults);
+            assert!(!label.contains("{}"));
+            assert!(label.contains("+"));
+        }
+
+        assert_eq!(
+            defaults.specs.map(|spec| spec.vk),
+            [0x50, 0x4D, 0x51, 0xBB, 0xBD]
+        );
+        assert!(defaults.specs.iter().all(|spec| spec.mods.bits() == 6));
+    }
+
+    #[test]
     fn duplicate_launch_message_names_the_running_instance() {
         assert!(duplicate_launch_message().contains("already running"));
     }
 
     #[test]
     fn status_text_names_the_state_and_exit_hotkey() {
-        let text = status_text();
+        let map = HotkeyMap::default();
+        let text = status_text(map);
         assert!(text.contains("Presentation Mode"));
         assert!(!text.contains("Presentation Mode On"));
         assert!(text.contains("clicks suppressed"));
-        assert!(text.contains(hotkey_binding(Hotkey::TogglePresentation).shortcut));
+        assert!(text.contains(&format_hotkey_spec(map.spec(Hotkey::TogglePresentation))));
     }
 
     #[test]
@@ -1540,6 +2640,7 @@ mod tests {
             Arc::new(OverlayState::new()),
             None,
             Vec::new(),
+            None,
         );
 
         let thread_id = unsafe { GetCurrentThreadId() };

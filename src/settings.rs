@@ -1,7 +1,154 @@
 use crate::hand_art::HandStyle;
+use crate::platform::{Hotkey, HOTKEYS};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+
+pub const MOD_ALT: u32 = 1;
+pub const MOD_CONTROL: u32 = 2;
+pub const MOD_SHIFT: u32 = 4;
+pub const MOD_WIN: u32 = 8;
+
+pub const MODIFIER_KEYS: [(u32, Modifiers); 5] = [
+    (0x10, Modifiers::from_bits(MOD_SHIFT)),
+    (0x11, Modifiers::from_bits(MOD_CONTROL)),
+    (0x12, Modifiers::from_bits(MOD_ALT)),
+    (0x5B, Modifiers::from_bits(MOD_WIN)),
+    (0x5C, Modifiers::from_bits(MOD_WIN)),
+];
+
+const MODIFIER_LABELS: [(u32, &str); 4] = [
+    (MOD_CONTROL, "Ctrl"),
+    (MOD_SHIFT, "Shift"),
+    (MOD_ALT, "Alt"),
+    (MOD_WIN, "Win"),
+];
+
+pub fn modifier_flag_for_key(vk: u32) -> Option<Modifiers> {
+    MODIFIER_KEYS
+        .iter()
+        .find(|(key, _)| *key == vk)
+        .map(|(_, flag)| *flag)
+}
+
+pub fn is_reserved_key(vk: u32) -> bool {
+    vk == 0x1B || vk == 0x09 || modifier_flag_for_key(vk).is_some()
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers(u32);
+
+impl Modifiers {
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits & 0x0F)
+    }
+
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    pub fn insert(&mut self, other: Modifiers) {
+        self.0 |= other.0 & 0x0F;
+    }
+
+    pub const fn contains(self, flag: u32) -> bool {
+        self.0 & flag != 0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HotkeySpec {
+    pub mods: Modifiers,
+    pub vk: u32,
+}
+
+impl HotkeySpec {
+    pub const fn new(mods: u32, vk: u32) -> Self {
+        Self {
+            mods: Modifiers::from_bits(mods),
+            vk,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HotkeyMap {
+    pub specs: [HotkeySpec; 5],
+}
+
+impl Default for HotkeyMap {
+    fn default() -> Self {
+        let mods = MOD_CONTROL | MOD_SHIFT;
+        Self {
+            specs: [
+                HotkeySpec::new(mods, 0x50),
+                HotkeySpec::new(mods, 0x4D),
+                HotkeySpec::new(mods, 0x51),
+                HotkeySpec::new(mods, 0xBB),
+                HotkeySpec::new(mods, 0xBD),
+            ],
+        }
+    }
+}
+
+impl HotkeyMap {
+    pub fn spec(self, hotkey: Hotkey) -> HotkeySpec {
+        self.specs[hotkey.index()]
+    }
+
+    pub fn replace(&mut self, hotkey: Hotkey, spec: HotkeySpec) {
+        self.specs[hotkey.index()] = spec;
+    }
+
+    pub fn conflicts(self, hotkey: Hotkey, spec: HotkeySpec) -> Option<Hotkey> {
+        HOTKEYS
+            .iter()
+            .copied()
+            .find(|&other| other != hotkey && self.spec(other) == spec)
+    }
+}
+
+fn key_name(vk: u32) -> String {
+    match vk {
+        0x10 => "Shift".to_string(),
+        0x11 => "Ctrl".to_string(),
+        0x12 => "Alt".to_string(),
+        0x5B | 0x5C => "Win".to_string(),
+        0x08 => "Backspace".to_string(),
+        0x09 => "Tab".to_string(),
+        0x0D => "Enter".to_string(),
+        0x1B => "Esc".to_string(),
+        0x20 => "Space".to_string(),
+        0x41..=0x5A => ((b'A' + (vk - 0x41) as u8) as char).to_string(),
+        0x30..=0x39 => ((b'0' + (vk - 0x30) as u8) as char).to_string(),
+        0xBB => "+".to_string(),
+        0xBC => ",".to_string(),
+        0xBD => "-".to_string(),
+        0xBE => ".".to_string(),
+        _ => format!("VK{vk}"),
+    }
+}
+
+pub fn format_modifiers(mods: Modifiers) -> String {
+    let parts: Vec<&str> = MODIFIER_LABELS
+        .iter()
+        .filter(|(flag, _)| mods.contains(*flag))
+        .map(|(_, label)| *label)
+        .collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("{}+", parts.join("+"))
+    }
+}
+
+pub fn format_hotkey_spec(spec: HotkeySpec) -> String {
+    format!("{}{}", format_modifiers(spec.mods), key_name(spec.vk))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SoundPreset {
@@ -40,6 +187,7 @@ pub struct Settings {
     pub hand_style: HandStyle,
     pub sound: SoundPreset,
     pub volume: u8,
+    pub hotkeys: HotkeyMap,
 }
 
 impl Default for Settings {
@@ -49,6 +197,7 @@ impl Default for Settings {
             hand_style: HandStyle::default(),
             sound: SoundPreset::Wood,
             volume: 100,
+            hotkeys: HotkeyMap::default(),
         }
     }
 }
@@ -111,6 +260,34 @@ fn format_volume(settings: &Settings) -> String {
     settings.volume.to_string()
 }
 
+fn parse_hotkey(value: &str, map: &mut HotkeyMap, hotkey: Hotkey) {
+    let Some((mods, vk)) = value.trim().split_once(':') else {
+        return;
+    };
+    let (Ok(mods), Ok(vk)) = (mods.trim().parse::<u32>(), vk.trim().parse::<u32>()) else {
+        return;
+    };
+    if vk == 0 || vk > 255 || is_reserved_key(vk) {
+        return;
+    }
+    map.replace(hotkey, HotkeySpec::new(mods, vk));
+}
+
+fn format_hotkey_field(settings: &Settings, hotkey: Hotkey) -> String {
+    let spec = settings.hotkeys.spec(hotkey);
+    format!("{}:{}", spec.mods.bits(), spec.vk)
+}
+
+macro_rules! hotkey_field {
+    ($key:literal, $hotkey:expr) => {
+        Field {
+            key: $key,
+            parse: |value, settings| parse_hotkey(value, &mut settings.hotkeys, $hotkey),
+            format: |settings| format_hotkey_field(settings, $hotkey),
+        }
+    };
+}
+
 const FIELDS: &[Field] = &[
     Field {
         key: "scale_pct",
@@ -132,6 +309,11 @@ const FIELDS: &[Field] = &[
         parse: parse_volume,
         format: format_volume,
     },
+    hotkey_field!("hotkey_toggle_active", Hotkey::ToggleActive),
+    hotkey_field!("hotkey_toggle_presentation", Hotkey::TogglePresentation),
+    hotkey_field!("hotkey_scale_up", Hotkey::ScaleUp),
+    hotkey_field!("hotkey_scale_down", Hotkey::ScaleDown),
+    hotkey_field!("hotkey_quit", Hotkey::Quit),
 ];
 
 impl Settings {
@@ -222,8 +404,12 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{Settings, SoundPreset};
+    use super::{
+        format_hotkey_spec, is_reserved_key, HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_ALT,
+        MOD_CONTROL, MOD_SHIFT, MOD_WIN,
+    };
     use crate::hand_art::HandStyle;
+    use crate::platform::Hotkey;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -256,6 +442,54 @@ mod tests {
     }
 
     #[test]
+    fn hotkey_formatting_and_conflict_detection() {
+        let spec = HotkeySpec::new(MOD_CONTROL | MOD_SHIFT, 0x50);
+        assert_eq!(format_hotkey_spec(spec), "Ctrl+Shift+P");
+        assert_eq!(format_hotkey_spec(HotkeySpec::new(MOD_WIN, 0xBB)), "Win++");
+        assert_eq!(format_hotkey_spec(HotkeySpec::new(0, 0x41)), "A");
+        assert_eq!(
+            format_hotkey_spec(HotkeySpec::new(MOD_SHIFT, 0x10)),
+            "Shift+Shift"
+        );
+        assert!(is_reserved_key(0x1B));
+        assert!(is_reserved_key(0x09));
+        assert!(is_reserved_key(0x10));
+
+        let map = HotkeyMap::default();
+        assert_eq!(
+            map.conflicts(Hotkey::Quit, map.spec(Hotkey::ToggleActive)),
+            Some(Hotkey::ToggleActive)
+        );
+        let unique = HotkeySpec::new(MOD_CONTROL | MOD_ALT, 0x41);
+        assert_eq!(map.conflicts(Hotkey::Quit, unique), None);
+        assert_eq!(MOD_CONTROL | MOD_SHIFT, 6);
+    }
+
+    #[test]
+    fn hotkeys_round_trip_and_invalid_values_fall_back() {
+        let dir = TempDir::new();
+        let file = dir.file();
+        let mut hotkeys = HotkeyMap::default();
+        hotkeys.replace(Hotkey::Quit, HotkeySpec::new(MOD_ALT | MOD_WIN, 0x41));
+        let settings = Settings {
+            hotkeys,
+            ..Default::default()
+        };
+        settings.save_to(&file).unwrap();
+        assert_eq!(Settings::load_from(&file).unwrap(), settings);
+
+        fs::write(
+            &file,
+            "hotkey_quit=0:27\nhotkey_quit=99:300\nhotkey_quit=bogus\n",
+        )
+        .unwrap();
+        assert_eq!(
+            Settings::load_from(&file).unwrap().hotkeys,
+            HotkeyMap::default()
+        );
+    }
+
+    #[test]
     fn missing_file_loads_defaults() {
         let dir = TempDir::new();
         assert_eq!(
@@ -273,6 +507,7 @@ mod tests {
             hand_style: HandStyle::GINGERBREAD,
             sound: SoundPreset::Bell,
             volume: 25,
+            ..Default::default()
         };
         settings.save_to(&file).unwrap();
         assert_eq!(Settings::load_from(&file).unwrap(), settings);
@@ -372,7 +607,7 @@ mod tests {
         settings.save_to(&file).unwrap();
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
-            "scale_pct=100\nhand_style=gingerbread\nsound=jingle\nvolume=100\n"
+            "scale_pct=100\nhand_style=gingerbread\nsound=jingle\nvolume=100\nhotkey_toggle_active=6:80\nhotkey_toggle_presentation=6:77\nhotkey_scale_up=6:187\nhotkey_scale_down=6:189\nhotkey_quit=6:81\n"
         );
         fs::write(&file, "hand_style=unknown\n").unwrap();
         assert_eq!(Settings::load_from(&file).unwrap(), Settings::default());

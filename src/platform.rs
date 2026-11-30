@@ -1,5 +1,5 @@
 use crate::hand_art::HandStyle;
-use crate::settings::{Settings, SoundPreset};
+use crate::settings::{HotkeyMap, Settings, SoundPreset};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hotkey {
@@ -9,6 +9,25 @@ pub enum Hotkey {
     ScaleDown,
     Quit,
 }
+
+impl Hotkey {
+    pub fn index(self) -> usize {
+        HOTKEYS
+            .iter()
+            .position(|&hotkey| hotkey == self)
+            .expect("every hotkey is in HOTKEYS")
+    }
+}
+
+pub const HOTKEYS: [Hotkey; 5] = [
+    Hotkey::ToggleActive,
+    Hotkey::TogglePresentation,
+    Hotkey::Quit,
+    Hotkey::ScaleUp,
+    Hotkey::ScaleDown,
+];
+
+pub const HOTKEY_IDS: [i32; 5] = [1, 2, 3, 4, 5];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {
@@ -20,6 +39,7 @@ pub enum MenuAction {
     SetHand(HandStyle),
     SetSound(SoundPreset),
     SetVolume(u8),
+    OpenSettings,
     Quit,
 }
 
@@ -46,6 +66,8 @@ pub enum Event {
     StartupFailed(Vec<String>),
     MessageLoopFailed,
     SettingsLoaded(Settings),
+    SettingsChanged(Settings),
+    OpenSettings,
     SettingsLoadFailed(String),
     SettingsSaveFailed(String),
     Shutdown,
@@ -54,7 +76,7 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     InstallMouseHook,
-    RegisterHotkeys,
+    RegisterHotkeys(HotkeyMap),
     RemoveMouseHook,
     StartRenderThread,
     StopRenderThread,
@@ -65,6 +87,8 @@ pub enum Effect {
     Notify { kind: NotifyKind, text: String },
     LoadSettings,
     SaveSettings(Settings),
+    PreviewClickSound(SoundPreset),
+    OpenSettings,
 }
 
 pub trait Platform {

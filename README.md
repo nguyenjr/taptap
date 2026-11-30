@@ -17,10 +17,13 @@
 - **Single-instance enforcement** — a global OS mutex guarantees only one instance runs.
 - **Per-monitor DPI scaling** — keeps the hand correctly sized on mixed-DPI displays.
 - **Persisted settings** — hand size, click sound, and volume survive restarts.
+- **Settings window** — configure Hand Style, Hand Size, Click Sound, Volume and global hotkeys with live previews.
 
 ---
 
 ## Global Hotkeys
+
+These are the default bindings; each can be changed in the Settings window.
 
 | Shortcut | Action |
 | --- | --- |
@@ -41,6 +44,7 @@ Right-click the tray icon to:
 - Choose a Hand Style: Classic or Gingerbread.
 - Choose a Click Sound: Wood Knock, Click, Bell, Pop, or Jingle Bell.
 - Choose a Volume: Off, Quiet (25%), 50%, 75%, or 100%. `Off` replaces the old Mute Audio item.
+- Open the Settings window.
 - Quit.
 
 While the overlay is Active, Presentation Mode deliberately suppresses mouse clicks across the desktop, so the tray cannot be used while it is on — use the hotkeys to leave that state or quit. Toggling the overlay Inactive ends click suppression.
@@ -56,9 +60,14 @@ scale_pct=100
 hand_style=classic
 sound=wood
 volume=100
+hotkey_toggle_active=6:80
+hotkey_toggle_presentation=6:77
+hotkey_scale_up=6:187
+hotkey_scale_down=6:189
+hotkey_quit=6:81
 ```
 
-Missing or invalid values fall back to the defaults (`100`, `classic`, `wood`, `100`); unknown keys are ignored. `hand_style` accepts `classic` or `gingerbread`; `sound` also accepts `jingle`. Set `volume=0` (or pick **Off** in the tray) for silence.
+Missing or invalid values fall back to the defaults (`100`, `classic`, `wood`, `100`, and the default hotkeys); unknown keys are ignored. `hand_style` accepts `classic` or `gingerbread`; `sound` also accepts `jingle`. Set `volume=0` (or pick **Off** in the tray) for silence. Hotkey values are `<modifiers>:<virtual-key>` in decimal, where modifiers are Alt `1`, Control `2`, Shift `4` and Win `8` combined; the Settings window writes these for you.
 
 ---
 

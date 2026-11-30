@@ -1,5 +1,6 @@
 use crate::overlay_state::{Command, OverlayState};
 use crate::platform::{Effect, Event, Hotkey, MenuAction, NotifyKind, Platform};
+use crate::settings::HotkeyMap;
 use std::sync::Arc;
 
 pub struct App {
@@ -36,10 +37,12 @@ impl App {
         match event {
             Event::Start => {
                 platform.emit(Effect::LoadSettings);
-                platform.emit(Effect::RegisterHotkeys);
                 platform.emit(Effect::InstallMouseHook);
                 platform.emit(Effect::HideSystemCursors);
                 platform.emit(Effect::StartRenderThread);
+                if cfg!(debug_assertions) && std::env::var_os("TAPTAP_OPEN_SETTINGS").is_some() {
+                    platform.emit(Effect::OpenSettings);
+                }
             }
             Event::Hotkey(hotkey) => {
                 let command = match hotkey {
@@ -61,6 +64,10 @@ impl App {
                     MenuAction::SetHand(style) => Command::SetHand(style),
                     MenuAction::SetSound(preset) => Command::SetSound(preset),
                     MenuAction::SetVolume(volume) => Command::SetVolume(volume),
+                    MenuAction::OpenSettings => {
+                        self.handle(Event::OpenSettings, platform);
+                        return;
+                    }
                     MenuAction::Quit => Command::Quit,
                 };
                 self.command(command, platform);
@@ -69,10 +76,29 @@ impl App {
             Event::SettingsLoaded(settings) => {
                 self.state.apply(Command::SettingsLoaded(settings));
                 platform.emit(Effect::StateChanged);
+                platform.emit(Effect::RegisterHotkeys(settings.hotkeys));
             }
-            Event::SettingsLoadFailed(message) | Event::SettingsSaveFailed(message) => {
+            Event::SettingsChanged(settings) => {
+                let previous = self.state.settings();
+                if previous == settings {
+                    return;
+                }
+                self.state.apply(Command::SettingsLoaded(settings));
+                platform.emit(Effect::StateChanged);
+                if previous.sound != settings.sound {
+                    platform.emit(Effect::PreviewClickSound(settings.sound));
+                }
+                platform.emit(Effect::SaveSettings(settings));
+                if previous.hotkeys != settings.hotkeys {
+                    platform.emit(Effect::RegisterHotkeys(settings.hotkeys));
+                }
+            }
+            Event::OpenSettings => platform.emit(Effect::OpenSettings),
+            Event::SettingsLoadFailed(message) => {
+                platform.emit(Effect::RegisterHotkeys(HotkeyMap::default()));
                 self.report_failure(message, platform);
             }
+            Event::SettingsSaveFailed(message) => self.report_failure(message, platform),
             Event::StartupFailed(messages) => self.report_failures(messages, platform),
             Event::RenderFailed(message) => {
                 self.report_failure(message, platform);
@@ -144,7 +170,7 @@ mod tests {
     use crate::platform::{
         Effect, Event, FakePlatform, Hotkey, MenuAction, MouseButtonEvent, NotifyKind,
     };
-    use crate::settings::{Settings, SoundPreset};
+    use crate::settings::{HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_ALT};
     use std::sync::Arc;
 
     fn run(events: Vec<Event>) -> (App, Vec<Effect>) {
@@ -161,7 +187,6 @@ mod tests {
             effects,
             vec![
                 Effect::LoadSettings,
-                Effect::RegisterHotkeys,
                 Effect::InstallMouseHook,
                 Effect::HideSystemCursors,
                 Effect::StartRenderThread,
@@ -188,6 +213,7 @@ mod tests {
                 hand_style: HandStyle::GINGERBREAD,
                 sound: SoundPreset::Bell,
                 volume: 25,
+                ..Default::default()
             }),
             &mut platform,
         );
@@ -195,7 +221,13 @@ mod tests {
         assert_eq!(app.state().hand_style, HandStyle::GINGERBREAD);
         assert_eq!(app.state().sound, SoundPreset::Bell);
         assert_eq!(app.state().volume, 25);
-        assert_eq!(platform.effects, vec![Effect::StateChanged]);
+        assert_eq!(
+            platform.effects,
+            vec![
+                Effect::StateChanged,
+                Effect::RegisterHotkeys(HotkeyMap::default())
+            ]
+        );
     }
 
     #[test]
@@ -263,10 +295,13 @@ mod tests {
         assert!(!app.is_quit());
         assert_eq!(
             platform.effects,
-            vec![Effect::Notify {
-                kind: NotifyKind::Failure,
-                text: "bad file".to_string()
-            }]
+            vec![
+                Effect::RegisterHotkeys(HotkeyMap::default()),
+                Effect::Notify {
+                    kind: NotifyKind::Failure,
+                    text: "bad file".to_string()
+                }
+            ]
         );
 
         let mut platform = FakePlatform::new(vec![]);
@@ -422,12 +457,44 @@ mod tests {
                     kind: NotifyKind::Failure,
                     text: "Save failed.".to_string()
                 },
+                Effect::RegisterHotkeys(HotkeyMap::default()),
                 Effect::Notify {
                     kind: NotifyKind::Failure,
                     text: "A different failure.".to_string()
                 },
             ]
         );
+    }
+
+    #[test]
+    fn settings_changes_apply_persist_and_reregister() {
+        let mut platform = FakePlatform::new(vec![]);
+        let mut app = App::new(Arc::new(OverlayState::new()));
+        let mut draft = Settings {
+            scale_pct: 135,
+            sound: SoundPreset::Bell,
+            ..Default::default()
+        };
+        draft
+            .hotkeys
+            .replace(Hotkey::Quit, HotkeySpec::new(MOD_ALT, 0x41));
+        app.handle(Event::SettingsChanged(draft), &mut platform);
+        assert_eq!(app.state().scale_pct, 135);
+        assert!(platform.effects.contains(&Effect::SaveSettings(draft)));
+        assert!(platform
+            .effects
+            .contains(&Effect::RegisterHotkeys(draft.hotkeys)));
+        assert!(platform
+            .effects
+            .contains(&Effect::PreviewClickSound(SoundPreset::Bell)));
+    }
+
+    #[test]
+    fn open_settings_reaches_the_platform() {
+        let mut platform = FakePlatform::new(vec![]);
+        let mut app = App::new(Arc::new(OverlayState::new()));
+        app.handle(Event::OpenSettings, &mut platform);
+        assert_eq!(platform.effects, vec![Effect::OpenSettings]);
     }
 
     #[test]

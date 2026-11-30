@@ -5,8 +5,12 @@ TapTap replaces the Windows pointer with an animated hand. This glossary names t
 ## Language
 
 **Overlay State**:
-The current combination of Active, Presentation Mode, Hand Style, Hand Size, Click Sound and Volume that governs how the Overlay behaves.
+The current combination of Active, Presentation Mode, Hand Style, Hand Size, Click Sound, Volume and Global Hotkeys that governs how the Overlay behaves.
 _Avoid_: AppState, runtime state, settings snapshot
+
+**Global Hotkeys**:
+The keyboard combinations that control the Overlay, editable in the Settings window and saved with the Overlay State.
+_Avoid_: shortcuts, keybindings, bindings
 
 **Overlay**:
 A transparent, click-through layer that shows the Hand above other applications.
