@@ -42,19 +42,20 @@ use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_D
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DeleteDC,
     DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetMonitorInfoW, GetSysColor,
-    InvalidateRect, MonitorFromPoint, MonitorFromWindow, RedrawWindow, ReleaseDC, SelectObject,
-    SetBkColor, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, BLENDFUNCTION, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_WINDOW,
-    COLOR_WINDOWTEXT, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY, DIB_RGB_COLORS, DT_CENTER,
-    DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, TRANSPARENT,
+    GetTextMetricsW, InvalidateRect, MonitorFromPoint, MonitorFromWindow, RedrawWindow, ReleaseDC,
+    SelectObject, SetBkColor, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, COLOR_BTNTEXT,
+    COLOR_WINDOW, COLOR_WINDOWTEXT, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY,
+    DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, HBITMAP, HBRUSH,
+    HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, TEXTMETRICW,
+    TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::{
-    GetComboBoxInfo, InitCommonControlsEx, COMBOBOXINFO, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX,
-    TBM_SETPOS, TBM_SETRANGE, TBS_AUTOTICKS,
+    GetComboBoxInfo, InitCommonControlsEx, COMBOBOXINFO, EM_SETRECT, ICC_BAR_CLASSES,
+    INITCOMMONCONTROLSEX, TBM_SETPOS, TBM_SETRANGE, TBM_SETTICFREQ, TBS_AUTOTICKS,
 };
 use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -62,7 +63,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, RegisterHotKey, SetFocus, UnregisterHotKey, HOT_KEY_MODIFIERS,
-    MOD_NOREPEAT, VK_ESCAPE, VK_SHIFT, VK_TAB,
+    MOD_NOREPEAT, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -165,9 +166,19 @@ impl HotkeyBinding {
         fill_hotkey_template(self.label, map, self.hotkey)
     }
 
+    fn plain_label(&self) -> &str {
+        self.label.trim_end_matches(" ({})")
+    }
+
     fn display_menu_label(&self, map: HotkeyMap) -> String {
         fill_hotkey_template(self.menu_label, map, self.hotkey)
     }
+}
+
+fn parse_percentage(text: &str, min: i32, max: i32) -> Option<i32> {
+    let trimmed = text.trim().trim_end_matches('%').trim();
+    let value = trimmed.parse::<i32>().ok()?;
+    Some(value.clamp(min, max))
 }
 
 fn fill_hotkey_template(template: &str, map: HotkeyMap, hotkey: Hotkey) -> String {
@@ -705,7 +716,7 @@ unsafe extern "system" fn settings_wnd_proc(
     }
     if matches!(
         msg,
-        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLORLISTBOX | WM_CTLCOLORDLG
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORDLG
     ) {
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SettingsThemeState;
         if !ptr.is_null() {
@@ -1379,14 +1390,16 @@ impl SettingsDialog {
                 24,
                 ID_SIZE_SLIDER,
             );
+            let edit_style =
+                WS_BORDER | WINDOW_STYLE((ES_MULTILINE | ES_CENTER | ES_AUTOHSCROLL) as u32);
             let size_label = child(
-                w!("Static"),
+                w!("Edit"),
                 "100%",
-                WINDOW_STYLE::default(),
+                edit_style,
                 464,
-                84,
+                78,
                 104,
-                20,
+                24,
                 ID_SIZE_LABEL,
             );
 
@@ -1455,13 +1468,13 @@ impl SettingsDialog {
                 ID_VOLUME_SLIDER,
             );
             let volume_label = child(
-                w!("Static"),
+                w!("Edit"),
                 "100%",
-                WINDOW_STYLE::default(),
+                edit_style,
                 464,
-                208,
+                202,
                 104,
-                20,
+                24,
                 ID_VOLUME_LABEL,
             );
 
@@ -1479,7 +1492,7 @@ impl SettingsDialog {
             for (index, binding) in HOTKEY_BINDINGS.iter().enumerate() {
                 child(
                     w!("Static"),
-                    binding.label,
+                    binding.plain_label(),
                     WINDOW_STYLE::default(),
                     32,
                     292 + (index as i32) * 32,
@@ -1656,10 +1669,75 @@ impl SettingsDialog {
         Event::SettingsChanged(self.draft)
     }
 
+    fn center_edit_vertically(&self, edit: HWND) {
+        unsafe {
+            let hdc = GetDC(edit);
+            let old_font = SelectObject(hdc, self.font);
+            let mut tm = TEXTMETRICW::default();
+            let ok = GetTextMetricsW(hdc, &mut tm).as_bool();
+            let _ = SelectObject(hdc, old_font);
+            let _ = ReleaseDC(edit, hdc);
+            if !ok {
+                return;
+            }
+            let mut client = RECT::default();
+            let _ = GetClientRect(edit, &mut client);
+            let client_height = client.bottom - client.top;
+            let top_pad = ((client_height - tm.tmHeight) / 2 - 2).max(0);
+            let mut rect = RECT {
+                left: client.left + 4,
+                top: top_pad,
+                right: client.right - 4,
+                bottom: client.bottom.max(top_pad + tm.tmHeight + 2),
+            };
+            SendMessageW(
+                edit,
+                EM_SETRECT,
+                WPARAM(0),
+                LPARAM(&mut rect as *mut RECT as isize),
+            );
+        }
+    }
+
     fn set_text(hwnd: HWND, text: &str) {
         let label = wide_text(text);
         unsafe {
             let _ = SetWindowTextW(hwnd, PCWSTR(label.as_ptr()));
+        }
+    }
+
+    fn get_text(hwnd: HWND) -> String {
+        let mut buf = [0u16; 64];
+        let len = unsafe { GetWindowTextW(hwnd, &mut buf) } as usize;
+        String::from_utf16_lossy(&buf[..len])
+    }
+
+    fn commit_percentage_edit(&mut self, hwnd: HWND) -> Option<Event> {
+        let text = Self::get_text(hwnd);
+        if hwnd == self.size_label {
+            let changed = if let Some(val) = parse_percentage(&text, 50, 200) {
+                let updated = val as u32;
+                let diff = self.draft.scale_pct != updated;
+                self.draft.scale_pct = updated;
+                diff
+            } else {
+                false
+            };
+            self.sync_controls();
+            changed.then_some(Event::SettingsChanged(self.draft))
+        } else if hwnd == self.volume_label {
+            let changed = if let Some(val) = parse_percentage(&text, 0, 100) {
+                let updated = val as u8;
+                let diff = self.draft.volume != updated;
+                self.draft.volume = updated;
+                diff
+            } else {
+                false
+            };
+            self.sync_controls();
+            changed.then_some(Event::SettingsChanged(self.draft))
+        } else {
+            None
         }
     }
 
@@ -1671,12 +1749,14 @@ impl SettingsDialog {
                 WPARAM(1),
                 LPARAM((50u32 | (200u32 << 16)) as isize),
             );
+            SendMessageW(self.size_slider, TBM_SETTICFREQ, WPARAM(25), LPARAM(0));
             SendMessageW(
                 self.volume_slider,
                 TBM_SETRANGE,
                 WPARAM(1),
                 LPARAM((100u32 << 16) as isize),
             );
+            SendMessageW(self.volume_slider, TBM_SETTICFREQ, WPARAM(25), LPARAM(0));
             SendMessageW(
                 self.size_slider,
                 TBM_SETPOS,
@@ -1792,6 +1872,9 @@ impl SettingsDialog {
                 set_window_theme(hwnd, standard_subapp, subid);
             }
         }
+
+        self.center_edit_vertically(self.size_label);
+        self.center_edit_vertically(self.volume_label);
 
         unsafe {
             let _ = RedrawWindow(
@@ -2353,6 +2436,21 @@ impl Win32Platform {
                     }
                     return SettingsMessage::Event(dialog.read_controls());
                 }
+                ID_SIZE_LABEL | ID_VOLUME_LABEL => {
+                    let notification = (msg.wParam.0 >> 16) & 0xFFFF;
+                    if notification == EN_KILLFOCUS as usize {
+                        let target = if id == ID_SIZE_LABEL {
+                            dialog.size_label
+                        } else {
+                            dialog.volume_label
+                        };
+                        return match dialog.commit_percentage_edit(target) {
+                            Some(event) => SettingsMessage::Event(event),
+                            None => SettingsMessage::Handled,
+                        };
+                    }
+                    return SettingsMessage::Handled;
+                }
                 id if dialog.hotkey_control(id).is_some() => {
                     dialog.start_capture(id);
                     return SettingsMessage::Handled;
@@ -2368,6 +2466,22 @@ impl Win32Platform {
         if msg.message == WM_CLOSE && msg.hwnd == dialog.hwnd {
             dialog.close();
             return SettingsMessage::Handled;
+        }
+
+        if msg.message == WM_KEYDOWN
+            && (msg.hwnd == dialog.size_label || msg.hwnd == dialog.volume_label)
+        {
+            let vk = msg.wParam.0 as u32;
+            if vk == VK_RETURN.0 as u32 {
+                return match dialog.commit_percentage_edit(msg.hwnd) {
+                    Some(event) => SettingsMessage::Event(event),
+                    None => SettingsMessage::Handled,
+                };
+            }
+            if vk == VK_ESCAPE.0 as u32 {
+                dialog.sync_controls();
+                return SettingsMessage::Handled;
+            }
         }
 
         if msg.message == WM_KEYDOWN
@@ -2791,6 +2905,17 @@ mod tests {
     }
 
     #[test]
+    fn parse_percentage_trims_clamps_and_rejects_invalid_text() {
+        assert_eq!(parse_percentage("100%", 50, 200), Some(100));
+        assert_eq!(parse_percentage(" 75 ", 50, 200), Some(75));
+        assert_eq!(parse_percentage("10%", 50, 200), Some(50));
+        assert_eq!(parse_percentage("300", 50, 200), Some(200));
+        assert_eq!(parse_percentage("0", 0, 100), Some(0));
+        assert_eq!(parse_percentage("", 0, 100), None);
+        assert_eq!(parse_percentage("abc%", 0, 100), None);
+    }
+
+    #[test]
     fn hotkey_tables_stay_parallel() {
         let defaults = HotkeyMap::default();
         assert_eq!(HOTKEYS.len(), HOTKEY_BINDINGS.len());
@@ -2801,6 +2926,7 @@ mod tests {
             assert_eq!(binding.hotkey, HOTKEYS[index]);
             assert_eq!(HOTKEY_IDS[index], index as i32 + 1);
             assert_eq!(binding.label.matches("{}").count(), 1);
+            assert!(!binding.plain_label().contains("{}"));
             assert_eq!(binding.menu_label.matches("{}").count(), 1);
             let label = binding.display_label(defaults);
             assert!(!label.contains("{}"));
@@ -2939,6 +3065,131 @@ mod tests {
             }
         }
         panic!("quit menu command id not found");
+    }
+
+    #[test]
+    #[ignore = "desktop GUI probe"]
+    fn settings_edit_vertical_centering_probe() {
+        unsafe {
+            let instance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+            let class_name = w!("TapTapSettingsProbeClass");
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(settings_wnd_proc),
+                hInstance: instance,
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            RegisterClassExW(&wc);
+
+            let mut dialog =
+                SettingsDialog::new(class_name, instance, Settings::default()).unwrap();
+            dialog.show();
+
+            let mut msg = MSG::default();
+            for _ in 0..50 {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+
+            let edit = dialog.size_label;
+            let mut client = RECT::default();
+            let _ = GetClientRect(edit, &mut client);
+            let w = client.right - client.left;
+            let h = client.bottom - client.top;
+
+            let mut em_rect = RECT::default();
+            SendMessageW(
+                edit,
+                0x00B2, // EM_GETRECT
+                WPARAM(0),
+                LPARAM(&mut em_rect as *mut RECT as isize),
+            );
+
+            let hdc_edit = GetDC(edit);
+            let old_font = SelectObject(hdc_edit, dialog.font);
+            let mut tm = TEXTMETRICW::default();
+            let _ = GetTextMetricsW(hdc_edit, &mut tm);
+            let _ = SelectObject(hdc_edit, old_font);
+
+            let mem_dc = CreateCompatibleDC(hdc_edit);
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let bmp = CreateDIBSection(
+                mem_dc,
+                &bmi,
+                DIB_RGB_COLORS,
+                &mut bits,
+                HANDLE::default(),
+                0,
+            )
+            .unwrap();
+            let old_bmp = SelectObject(mem_dc, bmp);
+            let _ = SendMessageW(
+                edit,
+                WM_PRINT,
+                WPARAM(mem_dc.0 as usize),
+                LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize),
+            );
+
+            let bytes = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+            let bg_idx = ((2 * w + 4) * 4) as usize;
+            let bg = (bytes[bg_idx], bytes[bg_idx + 1], bytes[bg_idx + 2]);
+            let mut first_row: Option<i32> = None;
+            let mut last_row: Option<i32> = None;
+            for y in 2..(h - 2) {
+                for x in 4..(w - 4) {
+                    let idx = ((y * w + x) * 4) as usize;
+                    let diff_px = (bytes[idx] as i32 - bg.0 as i32).abs()
+                        + (bytes[idx + 1] as i32 - bg.1 as i32).abs()
+                        + (bytes[idx + 2] as i32 - bg.2 as i32).abs();
+                    if diff_px > 30 {
+                        if first_row.is_none() {
+                            first_row = Some(y);
+                        }
+                        last_row = Some(y);
+                        break;
+                    }
+                }
+            }
+
+            let _ = SelectObject(mem_dc, old_bmp);
+            let _ = DeleteObject(bmp);
+            let _ = DeleteDC(mem_dc);
+            let _ = ReleaseDC(edit, hdc_edit);
+
+            let first = first_row.unwrap_or(-1);
+            let last = last_row.unwrap_or(-1);
+            let top_margin = first;
+            let bottom_margin = h - 1 - last;
+            let margin_diff = (top_margin - bottom_margin).abs();
+            println!(
+                "client={w}x{h} tm=(H:{},A:{},D:{},IL:{}) EM_GETRECT=({},{},{},{}) inkRows={first}..{last} topMargin={top_margin} bottomMargin={bottom_margin} diff={margin_diff}",
+                tm.tmHeight,
+                tm.tmAscent,
+                tm.tmDescent,
+                tm.tmInternalLeading,
+                em_rect.left,
+                em_rect.top,
+                em_rect.right,
+                em_rect.bottom,
+            );
+            assert!(first >= 0 && margin_diff <= 1);
+        }
     }
 
     #[test]
