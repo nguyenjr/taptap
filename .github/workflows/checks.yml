@@ -20,7 +20,7 @@ jobs:
       - run: cargo build --release --locked
       - uses: taiki-e/install-action@cargo-audit
       - run: cargo audit
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: taptap
           path: target/release/taptap.exe
