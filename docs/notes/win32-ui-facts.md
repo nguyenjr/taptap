@@ -27,13 +27,15 @@ Cached facts about the UI dependencies. Verify against the pinned versions only 
 
 ## Theme
 
-- `GetSysColor(COLOR_BTNFACE)` / `COLOR_BTNTEXT` follow the active Windows theme and high-contrast mode; prefer them over fixed colors for status UI.
+- `GetSysColor(COLOR_BTNFACE)` / `COLOR_BTNTEXT` / `COLOR_WINDOW` follow High Contrast mode (`SystemParametersInfoW` with `SPI_GETHIGHCONTRAST` / `HCF_HIGHCONTRASTON`), but ignore Windows 10/11 Light vs Dark mode. Use `GetSysColor` when High Contrast is active, and explicit Light/Dark flyout/surface palettes otherwise.
 - `DwmSetWindowAttribute` with `DWMWA_USE_IMMERSIVE_DARK_MODE` takes a 4-byte `BOOL` and controls the title bar.
-- `windows` 0.58 does not declare `ShouldAppsUseDarkMode`; resolve ordinal 132 from `uxtheme.dll` with `LoadLibraryW`/`GetProcAddress`. Ordinals 135 (`SetPreferredAppMode`) and 133 (`AllowDarkModeForWindow`) opt native child controls into dark mode.
+- `windows` 0.58 does not declare `ShouldAppsUseDarkMode`; resolve ordinal 132 from `uxtheme.dll` with `LoadLibraryW`/`GetProcAddress`. Ordinals 135 (`SetPreferredAppMode`) and 133 (`AllowDarkModeForWindow`) opt native child controls into dark mode; call `SetPreferredAppMode` before creating the tray icon or windows.
+- `build.rs` embeds a `Microsoft.Windows.Common-Controls` v6 manifest so `DarkMode_Explorer` / `DarkMode_CFD` visual styles take effect. Omit `WS_CLIPCHILDREN` on parent windows containing `BS_GROUPBOX` so `WM_ERASEBKGND` paints behind group boxes.
+- Native child controls also need `SetWindowTheme` (resolved by name from `uxtheme.dll`): `"DarkMode_CFD"` for `ComboBox` in Dark mode, `"DarkMode_Explorer"` for buttons/trackbars/`Edit`/`ComboLBox`, `"Explorer"` in Light mode, and `""` on `BS_GROUPBOX` in Dark mode (so `WM_CTLCOLORSTATIC` colors the groupbox title) and on all controls in High Contrast.
+- `SetWindowTheme` triggers `WM_THEMECHANGED` inside ComCtl32 v6 `Edit` controls and resets `EM_GETRECT` back to default, so apply `EM_SETRECT` *after* `SetWindowTheme`.
 - Theme changes arrive as `WM_SETTINGCHANGE`, `WM_THEMECHANGED` or `WM_DWMCOLORIZATIONCOLORCHANGED`; re-read the theme on those messages rather than caching it only at startup.
 
 ## Debugging
 
 - In debug builds, set `TAPTAP_NO_HIDE_CURSOR=1` to keep the System Cursor visible while exercising the Overlay. Release builds always hide it.
-- In debug builds, set `TAPTAP_OPEN_SETTINGS=1` to open the Settings window on startup, so native controls can be driven without reaching the tray menu.
-- Run `powershell -File scripts/probe-settings.ps1` to list each Settings drop-down's item count, item height and visible list height. Add `-AddItems 10` to exercise the 8-row cap, or `-Screenshot <path>` to capture the last list while it is open.
+- Run `powershell -File scripts/check.ps1 -Desktop` (or `cargo test -- --ignored settings_edit_vertical_centering_probe --nocapture`) in a desktop session to exercise GUI and audio-output probes.

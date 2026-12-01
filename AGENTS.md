@@ -32,6 +32,7 @@ Windows-only Rust app: Win32 overlay driven by the `windows` 0.58 crate. Require
 ## Agent workflows
 
 - Before committing, create a fresh `feature/<slug>` branch; never commit onto another feature's branch. Push that branch and merge it into `main`; never push directly to `main`.
+- Run `gh auth switch --user nguyenjr` before `gh pr` or release commands.
 - Issues/specs live under `.scratch/<feature-slug>/`: `spec.md` plus one `issues/NN-slug.md` per ticket, numbered from 01. `.scratch/` is gitignored — these files are local-only. See `docs/agents/issue-tracker.md`.
 - Triage `Status:` roles: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
 - Before domain work, follow `docs/agents/domain.md`.
