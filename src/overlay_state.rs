@@ -1,7 +1,6 @@
 use crate::hand_art::HandStyle;
 use crate::settings::{HotkeyMap, Settings, SoundPreset};
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,13 +49,7 @@ pub enum Command {
 }
 
 pub struct OverlayState {
-    active: AtomicBool,
-    presentation: AtomicBool,
-    scale_pct: AtomicU32,
-    hand_style: AtomicU8,
-    sound: AtomicU8,
-    volume: AtomicU8,
-    hotkeys: Mutex<HotkeyMap>,
+    snapshot: Mutex<OverlayStateSnapshot>,
     seen_failures: Mutex<HashSet<String>>,
 }
 
@@ -68,15 +61,8 @@ impl Default for OverlayState {
 
 impl OverlayState {
     pub fn new() -> Self {
-        let defaults = OverlayStateSnapshot::default();
         Self {
-            active: AtomicBool::new(defaults.active),
-            presentation: AtomicBool::new(defaults.presentation),
-            scale_pct: AtomicU32::new(defaults.scale_pct),
-            hand_style: AtomicU8::new(defaults.hand_style.as_u8()),
-            sound: AtomicU8::new(defaults.sound.as_u8()),
-            volume: AtomicU8::new(defaults.volume),
-            hotkeys: Mutex::new(defaults.hotkeys),
+            snapshot: Mutex::new(OverlayStateSnapshot::default()),
             seen_failures: Mutex::new(HashSet::new()),
         }
     }
@@ -90,18 +76,10 @@ impl OverlayState {
     }
 
     pub fn snapshot(&self) -> OverlayStateSnapshot {
-        OverlayStateSnapshot {
-            active: self.active.load(Ordering::SeqCst),
-            presentation: self.presentation.load(Ordering::SeqCst),
-            scale_pct: self.scale_pct.load(Ordering::SeqCst),
-            hand_style: HandStyle::from_index(self.hand_style.load(Ordering::SeqCst)),
-            sound: SoundPreset::from_u8(self.sound.load(Ordering::SeqCst)),
-            volume: self.volume.load(Ordering::SeqCst),
-            hotkeys: *self
-                .hotkeys
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()),
-        }
+        *self
+            .snapshot
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     pub fn suppresses_clicks(&self) -> bool {
@@ -120,43 +98,31 @@ impl OverlayState {
     }
 
     pub fn apply(&self, command: Command) {
+        let mut state = self
+            .snapshot
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         match command {
-            Command::ToggleActive => {
-                let next = !self.active.load(Ordering::SeqCst);
-                self.active.store(next, Ordering::SeqCst);
-            }
-            Command::TogglePresentation => {
-                let next = !self.presentation.load(Ordering::SeqCst);
-                self.presentation.store(next, Ordering::SeqCst);
-            }
+            Command::ToggleActive => state.active = !state.active,
+            Command::TogglePresentation => state.presentation = !state.presentation,
             Command::ScaleUp | Command::ScaleDown => {
                 let delta = if matches!(command, Command::ScaleUp) {
                     10
                 } else {
                     -10
                 };
-                let next =
-                    (self.scale_pct.load(Ordering::SeqCst) as i32 + delta).clamp(50, 200) as u32;
-                self.scale_pct.store(next, Ordering::SeqCst);
+                state.scale_pct = (state.scale_pct as i32 + delta).clamp(50, 200) as u32;
             }
-            Command::SetScale(pct) => self.scale_pct.store(pct.clamp(50, 200), Ordering::SeqCst),
-            Command::SetHand(style) => self.hand_style.store(style.as_u8(), Ordering::SeqCst),
-            Command::SetSound(preset) => self.sound.store(preset.as_u8(), Ordering::SeqCst),
-            Command::SetVolume(volume) => {
-                self.volume.store(volume.clamp(0, 100), Ordering::SeqCst);
-            }
+            Command::SetScale(pct) => state.scale_pct = pct.clamp(50, 200),
+            Command::SetHand(style) => state.hand_style = style,
+            Command::SetSound(preset) => state.sound = preset,
+            Command::SetVolume(volume) => state.volume = volume.clamp(0, 100),
             Command::SettingsLoaded(settings) => {
-                self.scale_pct
-                    .store(settings.scale_pct.clamp(50, 200), Ordering::SeqCst);
-                self.hand_style
-                    .store(settings.hand_style.as_u8(), Ordering::SeqCst);
-                self.sound.store(settings.sound.as_u8(), Ordering::SeqCst);
-                self.volume
-                    .store(settings.volume.clamp(0, 100), Ordering::SeqCst);
-                *self
-                    .hotkeys
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner()) = settings.hotkeys;
+                state.scale_pct = settings.scale_pct.clamp(50, 200);
+                state.hand_style = settings.hand_style;
+                state.sound = settings.sound;
+                state.volume = settings.volume.clamp(0, 100);
+                state.hotkeys = settings.hotkeys;
             }
             Command::Quit => {}
         }

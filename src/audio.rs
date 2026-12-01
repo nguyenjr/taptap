@@ -167,13 +167,14 @@ fn generate_jingle_bell_pcm() -> Vec<i16> {
                 continue;
             }
             let age = t - at;
+            let mut strike = 0.0f32;
             for &(ratio, amplitude, decay) in &partials {
-                signal += (2.0 * std::f32::consts::PI * 1180.0 * ratio * age).sin()
+                strike += (2.0 * std::f32::consts::PI * 1180.0 * ratio * age).sin()
                     * amplitude
                     * (-age * decay).exp();
             }
-            signal += white * 0.22 * (-age * 180.0).exp();
-            signal *= level;
+            strike += white * 0.22 * (-age * 180.0).exp();
+            signal += strike * level;
         }
         let sample = (signal * 0.2 * 26000.0).clamp(-32767.0, 32767.0) as i16;
         pcm.push(sample);

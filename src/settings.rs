@@ -251,8 +251,8 @@ fn format_sound(settings: &Settings) -> String {
 }
 
 fn parse_volume(value: &str, settings: &mut Settings) {
-    if let Ok(volume) = value.trim().parse::<u8>() {
-        settings.volume = volume.clamp(0, 100);
+    if let Ok(volume) = value.trim().parse::<u32>() {
+        settings.volume = volume.clamp(0, 100) as u8;
     }
 }
 
@@ -270,7 +270,11 @@ fn parse_hotkey(value: &str, map: &mut HotkeyMap, hotkey: Hotkey) {
     if vk == 0 || vk > 255 || is_reserved_key(vk) {
         return;
     }
-    map.replace(hotkey, HotkeySpec::new(mods, vk));
+    let spec = HotkeySpec::new(mods, vk);
+    if map.conflicts(hotkey, spec).is_some() {
+        return;
+    }
+    map.replace(hotkey, spec);
 }
 
 fn format_hotkey_field(settings: &Settings, hotkey: Hotkey) -> String {
@@ -580,7 +584,7 @@ mod tests {
         let dir = TempDir::new();
         let file = dir.file();
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, "sound=Bell\nvolume=250\n").unwrap();
+        fs::write(&file, "sound=Bell\nvolume=300\n").unwrap();
         assert_eq!(
             Settings::load_from(&file).unwrap(),
             Settings {
@@ -589,6 +593,8 @@ mod tests {
                 ..Default::default()
             }
         );
+        fs::write(&file, "hotkey_quit=6:80\n").unwrap();
+        assert_eq!(Settings::load_from(&file).unwrap(), Settings::default());
         fs::write(&file, "sound=unknown\nvolume=abc\n").unwrap();
         assert_eq!(Settings::load_from(&file).unwrap(), Settings::default());
         assert_eq!(SoundPreset::from_u8(3), SoundPreset::Pop);
