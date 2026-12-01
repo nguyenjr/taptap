@@ -253,7 +253,7 @@ fn palette_for_mode(
         },
         ThemeMode::Dark => ThemePalette {
             window_bg: (32, 32, 32),
-            text_fg: (245, 245, 245),
+            text_fg: (255, 255, 255),
             warning_fg: (255, 153, 164),
             pill_bg: (44, 44, 44, 230),
             pill_border: (255, 255, 255, 36),
@@ -263,7 +263,7 @@ fn palette_for_mode(
             window_bg: sys_window,
             text_fg: sys_window_text,
             warning_fg: sys_window_text,
-            pill_bg: (sys_btn_face.0, sys_btn_face.1, sys_btn_face.2, 245),
+            pill_bg: (sys_btn_face.0, sys_btn_face.1, sys_btn_face.2, 235),
             pill_border: (sys_btn_text.0, sys_btn_text.1, sys_btn_text.2, 255),
             pill_text: sys_btn_text,
         },
@@ -288,14 +288,7 @@ type AllowDarkModeForWindow = unsafe extern "system" fn(HWND, i32) -> i32;
 type SetWindowThemeFn = unsafe extern "system" fn(HWND, PCWSTR, PCWSTR) -> i32;
 
 fn uxtheme_proc<T>(ordinal: usize) -> Option<T> {
-    unsafe {
-        let library = LoadLibraryW(w!("uxtheme.dll")).ok()?;
-        let address = GetProcAddress(library, PCSTR(ordinal as *const u8))?;
-        Some(std::mem::transmute_copy::<
-            unsafe extern "system" fn() -> isize,
-            T,
-        >(&address))
-    }
+    uxtheme_proc_named(PCSTR(ordinal as *const u8))
 }
 
 fn uxtheme_proc_named<T>(name: PCSTR) -> Option<T> {
@@ -1318,7 +1311,7 @@ impl SettingsDialog {
                     }
                 };
                 child_hwnds.push(control);
-                if style.0 == BS_GROUPBOX as u32 {
+                if class.as_wide() == w!("Button").as_wide() && style.0 == BS_GROUPBOX as u32 {
                     groupbox_hwnds.push(control);
                 }
                 if id != 0 {
@@ -1774,19 +1767,10 @@ impl SettingsDialog {
         allow_dark_mode(self.hwnd, dark);
         set_title_bar_theme(self.hwnd, dark);
 
-        let standard_subapp = match mode {
-            ThemeMode::Dark => "DarkMode_Explorer",
-            ThemeMode::Light => "Explorer",
-            ThemeMode::HighContrast => "",
-        };
-        let combo_subapp = match mode {
-            ThemeMode::Dark => "DarkMode_CFD",
-            ThemeMode::Light => "Explorer",
-            ThemeMode::HighContrast => "",
-        };
-        let subid = match mode {
-            ThemeMode::HighContrast => Some(""),
-            ThemeMode::Light | ThemeMode::Dark => None,
+        let (standard_subapp, combo_subapp, groupbox_theme, subid) = match mode {
+            ThemeMode::Dark => ("DarkMode_Explorer", "DarkMode_CFD", ("", Some("")), None),
+            ThemeMode::Light => ("Explorer", "Explorer", ("Explorer", None), None),
+            ThemeMode::HighContrast => ("", "", ("", Some("")), Some("")),
         };
 
         for &hwnd in &self.child_hwnds {
@@ -1803,12 +1787,7 @@ impl SettingsDialog {
                     set_window_theme(info.hwndList, standard_subapp, subid);
                 }
             } else if self.groupbox_hwnds.contains(&hwnd) {
-                match mode {
-                    ThemeMode::Light => set_window_theme(hwnd, "Explorer", None),
-                    ThemeMode::Dark | ThemeMode::HighContrast => {
-                        set_window_theme(hwnd, "", Some(""));
-                    }
-                }
+                set_window_theme(hwnd, groupbox_theme.0, groupbox_theme.1);
             } else {
                 set_window_theme(hwnd, standard_subapp, subid);
             }
@@ -2807,7 +2786,7 @@ mod tests {
         assert_eq!(hc.pill_text, sys_btn_text);
         assert_eq!(
             hc.pill_bg,
-            (sys_btn_face.0, sys_btn_face.1, sys_btn_face.2, 245)
+            (sys_btn_face.0, sys_btn_face.1, sys_btn_face.2, 235)
         );
     }
 
