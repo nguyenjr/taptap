@@ -20,6 +20,11 @@ Cached facts about the UI dependencies. Verify against the pinned versions only 
 - `GetMonitorInfoW` fills `MONITORINFO.rcWork` once `cbSize` is set. Use `rcWork` for a bottom-right position that clears the taskbar.
 - Keep the combo box itself at its normal closed height; its `ComboLBox` popup owns the list height. On `CBN_DROPDOWN`, get the popup from `GetComboBoxInfo.hwndList`, use `CB_GETCOUNT` and `CB_GETITEMHEIGHT` to size it to at most 8 rows, set the dropped width with `CB_SETDROPPEDWIDTH`, then `InvalidateRect` the popup and combo. `CB_SETMINVISIBLE` is not reliable here. Verify the drop-down in a desktop session, since GUI placement is not covered by CI.
 
+## Modeless dialogs
+
+- `IsDialogMessageW` consumes the mouse messages native child ComboBoxes need to open their drop-downs. In the Settings window, handle Tab and Enter explicitly instead of passing every message through it.
+- Route `WM_KEYDOWN` to the active Global Hotkey capture control before generic Tab/Enter focus movement; otherwise Tab moves focus while capture stays active and suppresses every Global Hotkey until another key cancels it.
+
 ## Theme
 
 - `GetSysColor(COLOR_BTNFACE)` / `COLOR_BTNTEXT` / `COLOR_WINDOW` follow High Contrast mode (`SystemParametersInfoW` with `SPI_GETHIGHCONTRAST` / `HCF_HIGHCONTRASTON`), but ignore Windows 10/11 Light vs Dark mode. Use `GetSysColor` when High Contrast is active, and explicit Light/Dark flyout/surface palettes otherwise.
@@ -32,3 +37,4 @@ Cached facts about the UI dependencies. Verify against the pinned versions only 
 
 - In debug builds, set `TAPTAP_NO_HIDE_CURSOR=1` to keep the System Cursor visible while exercising the Overlay. Release builds always hide it.
 - In debug builds, set `TAPTAP_OPEN_SETTINGS=1` to open the Settings window on startup, so native controls can be driven without reaching the tray menu.
+- Run `powershell -File scripts/probe-settings.ps1` to list each Settings drop-down's item count, item height and visible list height. Add `-AddItems 10` to exercise the 8-row cap, or `-Screenshot <path>` to capture the last list while it is open.
