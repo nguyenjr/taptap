@@ -67,3 +67,7 @@ _Avoid_: Chime, sleigh bell, ring
 **Volume**:
 How loud a Click Sound plays, from silent to full.
 _Avoid_: Level, gain
+
+**Windows Theme**:
+The OS-selected visual appearance (Light, Dark, or High Contrast) that TapTap's Settings window and Presentation Mode status window follow.
+_Avoid_: Skin, Hand Style

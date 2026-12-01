@@ -60,9 +60,27 @@ fn main() {
     ico_file.write_all(&header).unwrap();
     ico_file.write_all(&png_bytes).unwrap();
 
-    // 3. Compile the generated .ico and version metadata into the Windows executable
+    // 3. Compile the generated .ico, ComCtl32 v6 manifest, and version metadata into the Windows executable
     let mut res = winresource::WindowsResource::new();
     res.set_icon(ico_path.to_str().unwrap());
+    res.set_manifest(
+        r#"
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"
+      />
+    </dependentAssembly>
+  </dependency>
+</assembly>
+"#,
+    );
     res.set("ProductName", "TapTap");
     res.set("FileDescription", "TapTap Animated Desktop Cursor Overlay");
     res.set("LegalCopyright", "Copyright (c) 2026");
