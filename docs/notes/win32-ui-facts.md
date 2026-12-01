@@ -22,9 +22,10 @@ Cached facts about the UI dependencies. Verify against the pinned versions only 
 
 ## Theme
 
-- `GetSysColor(COLOR_BTNFACE)` / `COLOR_BTNTEXT` follow the active Windows theme and high-contrast mode; prefer them over fixed colors for status UI.
+- `GetSysColor(COLOR_BTNFACE)` / `COLOR_BTNTEXT` / `COLOR_WINDOW` follow High Contrast mode (`SystemParametersInfoW` with `SPI_GETHIGHCONTRAST` / `HCF_HIGHCONTRASTON`), but ignore Windows 10/11 Light vs Dark mode. Use `GetSysColor` when High Contrast is active, and explicit Light/Dark flyout/surface palettes otherwise.
 - `DwmSetWindowAttribute` with `DWMWA_USE_IMMERSIVE_DARK_MODE` takes a 4-byte `BOOL` and controls the title bar.
-- `windows` 0.58 does not declare `ShouldAppsUseDarkMode`; resolve ordinal 132 from `uxtheme.dll` with `LoadLibraryW`/`GetProcAddress`. Ordinals 135 (`SetPreferredAppMode`) and 133 (`AllowDarkModeForWindow`) opt native child controls into dark mode.
+- `windows` 0.58 does not declare `ShouldAppsUseDarkMode`; resolve ordinal 132 from `uxtheme.dll` with `LoadLibraryW`/`GetProcAddress`. Ordinals 135 (`SetPreferredAppMode`) and 133 (`AllowDarkModeForWindow`) opt native child controls into dark mode; call `SetPreferredAppMode` before creating the tray icon or windows.
+- Native child controls also need `SetWindowTheme` (resolved by name from `uxtheme.dll`): `"DarkMode_CFD"` for `ComboBox` in Dark mode, `"DarkMode_Explorer"` for buttons/trackbars/`ComboLBox`, `"Explorer"` in Light mode, and `""` on `BS_GROUPBOX` in Dark mode (so `WM_CTLCOLORSTATIC` colors the groupbox title) and on all controls in High Contrast.
 - Theme changes arrive as `WM_SETTINGCHANGE`, `WM_THEMECHANGED` or `WM_DWMCOLORIZATIONCOLORCHANGED`; re-read the theme on those messages rather than caching it only at startup.
 
 ## Debugging

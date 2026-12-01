@@ -31,22 +31,24 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Transform};
+use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 use tray_icon::{Icon, TrayIconBuilder};
-use windows::core::{w, PCSTR, PCWSTR};
+use windows::core::{s, w, PCSTR, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, COLORREF, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM,
     LRESULT, POINT, RECT, SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GetDC,
-    GetMonitorInfoW, GetSysColor, InvalidateRect, MonitorFromPoint, MonitorFromWindow, ReleaseDC,
-    SelectObject, SetBkMode, SetTextColor, ValidateRect, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, COLOR_BTNTEXT,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE,
-    DT_VCENTER, FF_DONTCARE, FW_BOLD, HBITMAP, HDC, HFONT, HGDIOBJ, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS, TRANSPARENT,
+    BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DeleteDC,
+    DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetMonitorInfoW, GetSysColor,
+    InvalidateRect, MonitorFromPoint, MonitorFromWindow, RedrawWindow, ReleaseDC, SelectObject,
+    SetBkColor, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, BLENDFUNCTION, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_WINDOW,
+    COLOR_WINDOWTEXT, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY, DIB_RGB_COLORS, DT_CENTER,
+    DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS,
+    PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::CreateMutexW;
@@ -212,9 +214,78 @@ fn colorref_to_rgb(color: u32) -> (u8, u8, u8) {
     )
 }
 
+fn rgb_to_colorref(rgb: (u8, u8, u8)) -> COLORREF {
+    COLORREF((rgb.0 as u32) | ((rgb.1 as u32) << 8) | ((rgb.2 as u32) << 16))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ThemeMode {
+    Light,
+    Dark,
+    HighContrast,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ThemePalette {
+    window_bg: (u8, u8, u8),
+    text_fg: (u8, u8, u8),
+    warning_fg: (u8, u8, u8),
+    pill_bg: (u8, u8, u8, u8),
+    pill_border: (u8, u8, u8, u8),
+    pill_text: (u8, u8, u8),
+}
+
+fn palette_for_mode(
+    mode: ThemeMode,
+    sys_window: (u8, u8, u8),
+    sys_window_text: (u8, u8, u8),
+    sys_btn_face: (u8, u8, u8),
+    sys_btn_text: (u8, u8, u8),
+) -> ThemePalette {
+    match mode {
+        ThemeMode::Light => ThemePalette {
+            window_bg: (243, 243, 243),
+            text_fg: (27, 27, 27),
+            warning_fg: (196, 43, 28),
+            pill_bg: (249, 249, 249, 235),
+            pill_border: (0, 0, 0, 28),
+            pill_text: (27, 27, 27),
+        },
+        ThemeMode::Dark => ThemePalette {
+            window_bg: (32, 32, 32),
+            text_fg: (245, 245, 245),
+            warning_fg: (255, 153, 164),
+            pill_bg: (44, 44, 44, 230),
+            pill_border: (255, 255, 255, 36),
+            pill_text: (245, 245, 245),
+        },
+        ThemeMode::HighContrast => ThemePalette {
+            window_bg: sys_window,
+            text_fg: sys_window_text,
+            warning_fg: sys_window_text,
+            pill_bg: (sys_btn_face.0, sys_btn_face.1, sys_btn_face.2, 245),
+            pill_border: (sys_btn_text.0, sys_btn_text.1, sys_btn_text.2, 255),
+            pill_text: sys_btn_text,
+        },
+    }
+}
+
+fn active_palette(mode: ThemeMode) -> ThemePalette {
+    unsafe {
+        palette_for_mode(
+            mode,
+            colorref_to_rgb(GetSysColor(COLOR_WINDOW)),
+            colorref_to_rgb(GetSysColor(COLOR_WINDOWTEXT)),
+            colorref_to_rgb(GetSysColor(COLOR_BTNFACE)),
+            colorref_to_rgb(GetSysColor(COLOR_BTNTEXT)),
+        )
+    }
+}
+
 type ShouldAppsUseDarkMode = unsafe extern "system" fn() -> i32;
 type SetPreferredAppMode = unsafe extern "system" fn(i32) -> i32;
 type AllowDarkModeForWindow = unsafe extern "system" fn(HWND, i32) -> i32;
+type SetWindowThemeFn = unsafe extern "system" fn(HWND, PCWSTR, PCWSTR) -> i32;
 
 fn uxtheme_proc<T>(ordinal: usize) -> Option<T> {
     unsafe {
@@ -227,6 +298,55 @@ fn uxtheme_proc<T>(ordinal: usize) -> Option<T> {
     }
 }
 
+fn uxtheme_proc_named<T>(name: PCSTR) -> Option<T> {
+    unsafe {
+        let library = LoadLibraryW(w!("uxtheme.dll")).ok()?;
+        let address = GetProcAddress(library, name)?;
+        Some(std::mem::transmute_copy::<
+            unsafe extern "system" fn() -> isize,
+            T,
+        >(&address))
+    }
+}
+
+fn init_preferred_app_mode() {
+    static PREFERRED: OnceLock<Option<SetPreferredAppMode>> = OnceLock::new();
+    static PREFERRED_SET: Once = Once::new();
+    PREFERRED_SET.call_once(|| {
+        if let Some(preferred) = PREFERRED.get_or_init(|| uxtheme_proc(135)) {
+            unsafe {
+                preferred(1);
+            }
+        }
+    });
+}
+
+#[repr(C)]
+struct HighContrastW {
+    cb_size: u32,
+    dw_flags: u32,
+    lpsz_default_scheme: PWSTR,
+}
+
+fn is_high_contrast() -> bool {
+    const HCF_HIGHCONTRASTON: u32 = 0x0000_0001;
+    let mut hc = HighContrastW {
+        cb_size: std::mem::size_of::<HighContrastW>() as u32,
+        dw_flags: 0,
+        lpsz_default_scheme: PWSTR::null(),
+    };
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.cb_size,
+            Some(&mut hc as *mut HighContrastW as *mut std::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+            && (hc.dw_flags & HCF_HIGHCONTRASTON) != 0
+    }
+}
+
 fn apps_use_dark_mode() -> bool {
     static QUERY: OnceLock<Option<ShouldAppsUseDarkMode>> = OnceLock::new();
     QUERY
@@ -235,21 +355,38 @@ fn apps_use_dark_mode() -> bool {
         .unwrap_or(false)
 }
 
+fn resolve_theme_mode() -> ThemeMode {
+    if is_high_contrast() {
+        ThemeMode::HighContrast
+    } else if apps_use_dark_mode() {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    }
+}
+
 fn allow_dark_mode(hwnd: HWND, dark: bool) {
-    static PREFERRED: OnceLock<Option<SetPreferredAppMode>> = OnceLock::new();
-    static PREFERRED_SET: Once = Once::new();
     static ALLOW: OnceLock<Option<AllowDarkModeForWindow>> = OnceLock::new();
-    PREFERRED_SET.call_once(|| {
-        if let Some(preferred) = PREFERRED.get_or_init(|| uxtheme_proc(135)) {
-            unsafe {
-                preferred(1);
-            }
-        }
-    });
+    init_preferred_app_mode();
     if let Some(allow) = ALLOW.get_or_init(|| uxtheme_proc(133)) {
         unsafe {
             allow(hwnd, dark as i32);
         }
+    }
+}
+
+fn set_window_theme(hwnd: HWND, subapp: &str, subid: Option<&str>) {
+    static SET_THEME: OnceLock<Option<SetWindowThemeFn>> = OnceLock::new();
+    let Some(set_theme) = SET_THEME.get_or_init(|| uxtheme_proc_named(s!("SetWindowTheme"))) else {
+        return;
+    };
+    let wide_app = wide_text(subapp);
+    let wide_id = subid.map(wide_text);
+    let id_ptr = wide_id
+        .as_ref()
+        .map_or(PCWSTR::null(), |w| PCWSTR(w.as_ptr()));
+    unsafe {
+        let _ = set_theme(hwnd, PCWSTR(wide_app.as_ptr()), id_ptr);
     }
 }
 
@@ -554,9 +691,46 @@ unsafe extern "system" fn settings_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_ERASEBKGND {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SettingsThemeState;
+        if !ptr.is_null() {
+            let mut rect = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rect);
+            let _ = FillRect(HDC(wparam.0 as *mut _), &rect, (*ptr).bg_brush);
+            return LRESULT(1);
+        }
+    }
     if msg == WM_PAINT {
-        let _ = ValidateRect(hwnd, None);
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SettingsThemeState;
+        let mut ps = PAINTSTRUCT::default();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        if !ptr.is_null() {
+            let _ = FillRect(hdc, &ps.rcPaint, (*ptr).bg_brush);
+        }
+        let _ = EndPaint(hwnd, &ps);
         return LRESULT(0);
+    }
+    if matches!(
+        msg,
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLORLISTBOX | WM_CTLCOLORDLG
+    ) {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SettingsThemeState;
+        if !ptr.is_null() {
+            let state = &*ptr;
+            let hdc = HDC(wparam.0 as *mut _);
+            let child = HWND(lparam.0 as *mut _);
+            let fg = if GetDlgCtrlID(child) == ID_WARNING as i32 {
+                state.palette.warning_fg
+            } else {
+                state.palette.text_fg
+            };
+            SetTextColor(hdc, rgb_to_colorref(fg));
+            SetBkColor(hdc, rgb_to_colorref(state.palette.window_bg));
+            if msg == WM_CTLCOLORSTATIC {
+                SetBkMode(hdc, TRANSPARENT);
+            }
+            return LRESULT(state.bg_brush.0 as isize);
+        }
     }
     if matches!(msg, WM_COMMAND | WM_HSCROLL | WM_CLOSE) {
         let _ = PostMessageW(hwnd, WM_APP + msg, wparam, lparam);
@@ -640,7 +814,12 @@ impl Drop for RenderResources {
     }
 }
 
-fn composite_status_text(panel: &mut [u8], coverage: &[u8]) {
+fn composite_status_text(panel: &mut [u8], coverage: &[u8], text_rgb: (u8, u8, u8)) {
+    let target = [
+        text_rgb.0 as f32 / 255.0,
+        text_rgb.1 as f32 / 255.0,
+        text_rgb.2 as f32 / 255.0,
+    ];
     for (pixel, &cover) in panel.as_chunks_mut::<4>().0.iter_mut().zip(coverage.iter()) {
         let alpha = cover as f32 / 255.0;
         if alpha == 0.0 {
@@ -648,25 +827,34 @@ fn composite_status_text(panel: &mut [u8], coverage: &[u8]) {
         }
         let keep = 1.0 - alpha;
         let panel_alpha = pixel[3] as f32 / 255.0;
-        for channel in pixel.iter_mut().take(3) {
+        for (channel, fg) in pixel.iter_mut().take(3).zip(target.iter()) {
             let premultiplied = *channel as f32 / 255.0;
-            *channel = ((alpha + premultiplied * keep) * 255.0) as u8;
+            *channel = ((fg * alpha + premultiplied * keep) * 255.0).round() as u8;
         }
-        pixel[3] = ((alpha + panel_alpha * keep) * 255.0) as u8;
+        pixel[3] = ((alpha + panel_alpha * keep) * 255.0).round() as u8;
     }
 }
 
 fn rounded_rect_path(width: f32, height: f32, radius: f32) -> Option<Path> {
+    rounded_rect_path_inset(width, height, radius, 0.0)
+}
+
+fn rounded_rect_path_inset(width: f32, height: f32, radius: f32, inset: f32) -> Option<Path> {
+    let left = inset;
+    let top = inset;
+    let right = (width - inset).max(left);
+    let bottom = (height - inset).max(top);
+    let r = (radius - inset).max(0.0);
     let mut builder = PathBuilder::new();
-    builder.move_to(radius, 0.0);
-    builder.line_to(width - radius, 0.0);
-    builder.quad_to(width, 0.0, width, radius);
-    builder.line_to(width, height - radius);
-    builder.quad_to(width, height, width - radius, height);
-    builder.line_to(radius, height);
-    builder.quad_to(0.0, height, 0.0, height - radius);
-    builder.line_to(0.0, radius);
-    builder.quad_to(0.0, 0.0, radius, 0.0);
+    builder.move_to(left + r, top);
+    builder.line_to(right - r, top);
+    builder.quad_to(right, top, right, top + r);
+    builder.line_to(right, bottom - r);
+    builder.quad_to(right, bottom, right - r, bottom);
+    builder.line_to(left + r, bottom);
+    builder.quad_to(left, bottom, left, bottom - r);
+    builder.line_to(left, top + r);
+    builder.quad_to(left, top, left + r, top);
     builder.close();
     builder.finish()
 }
@@ -686,6 +874,7 @@ struct StatusWindow {
     size: SIZE,
     blend: BLENDFUNCTION,
     hotkeys: HotkeyMap,
+    theme: ThemeMode,
 }
 
 impl StatusWindow {
@@ -814,6 +1003,7 @@ impl StatusWindow {
                     AlphaFormat: AC_SRC_ALPHA as u8,
                 },
                 hotkeys,
+                theme: resolve_theme_mode(),
             })
         }
     }
@@ -822,12 +1012,14 @@ impl StatusWindow {
         self.hotkeys = hotkeys;
     }
 
-    fn set_theme(&mut self, dark: bool) {
-        allow_dark_mode(self.hwnd, dark);
+    fn set_theme(&mut self, theme: ThemeMode) {
+        self.theme = theme;
+        allow_dark_mode(self.hwnd, theme == ThemeMode::Dark);
         self.render();
     }
 
     fn render(&mut self) {
+        let palette = active_palette(self.theme);
         let pixel_count = self.width * self.height;
         let byte_count = pixel_count * 4;
         unsafe {
@@ -840,7 +1032,7 @@ impl StatusWindow {
                 right: self.width as i32 - padding,
                 bottom: self.height as i32,
             };
-            SetTextColor(self.mem_dc, COLORREF(GetSysColor(COLOR_BTNTEXT)));
+            SetTextColor(self.mem_dc, COLORREF(0x00FF_FFFF));
             SetBkMode(self.mem_dc, TRANSPARENT);
             DrawTextW(
                 self.mem_dc,
@@ -853,16 +1045,26 @@ impl StatusWindow {
             let mut pixmap = Pixmap::new(self.width as u32, self.height as u32)
                 .expect("Failed to allocate status pixmap");
             pixmap.fill(Color::TRANSPARENT);
-            if let Some(path) = rounded_rect_path(
-                self.width as f32,
-                self.height as f32,
-                (self.height as f32) * 0.28,
-            ) {
+            let radius = (self.height as f32) * 0.28;
+            if let Some(path) = rounded_rect_path(self.width as f32, self.height as f32, radius) {
                 let mut paint = Paint::default();
-                let (red, green, blue) = colorref_to_rgb(GetSysColor(COLOR_BTNFACE));
-                paint.set_color_rgba8(red, green, blue, 215);
+                let (r, g, b, a) = palette.pill_bg;
+                paint.set_color_rgba8(r, g, b, a);
                 paint.anti_alias = true;
                 pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::default(), None);
+            }
+            if let Some(border_path) =
+                rounded_rect_path_inset(self.width as f32, self.height as f32, radius, 0.5)
+            {
+                let mut paint = Paint::default();
+                let (r, g, b, a) = palette.pill_border;
+                paint.set_color_rgba8(r, g, b, a);
+                paint.anti_alias = true;
+                let stroke = Stroke {
+                    width: 1.0,
+                    ..Default::default()
+                };
+                pixmap.stroke_path(&border_path, &paint, &stroke, Transform::default(), None);
             }
 
             let coverage: Vec<u8> = mask
@@ -871,7 +1073,7 @@ impl StatusWindow {
                 .iter()
                 .map(|pixel| pixel[2])
                 .collect();
-            composite_status_text(pixmap.data_mut(), &coverage);
+            composite_status_text(pixmap.data_mut(), &coverage, palette.pill_text);
 
             std::ptr::copy_nonoverlapping(pixmap.data().as_ptr(), self.bits_ptr, byte_count);
             for pixel in std::slice::from_raw_parts_mut(self.bits_ptr, byte_count)
@@ -978,6 +1180,11 @@ enum SettingsMessage {
     Event(Event),
 }
 
+struct SettingsThemeState {
+    palette: ThemePalette,
+    bg_brush: HBRUSH,
+}
+
 struct SettingsDialog {
     hwnd: HWND,
     draft: Settings,
@@ -985,6 +1192,7 @@ struct SettingsDialog {
     sound_combo: HWND,
     hotkey_items: Vec<(Hotkey, HWND)>,
     child_hwnds: Vec<HWND>,
+    groupbox_hwnds: Vec<HWND>,
     tab_order: Vec<HWND>,
     size_slider: HWND,
     volume_slider: HWND,
@@ -1019,7 +1227,7 @@ impl SettingsDialog {
             let dpi =
                 query_monitor_dpi_scale((work.left + work.right) / 2, (work.top + work.bottom) / 2);
             let scale = |value: i32| (value as f32 * dpi) as i32;
-            let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+            let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
             let ex_style = WINDOW_EX_STYLE::default();
             let mut rect = RECT {
                 left: 0,
@@ -1069,6 +1277,7 @@ impl SettingsDialog {
 
             let creation_error = RefCell::new(None::<String>);
             let mut child_hwnds = Vec::new();
+            let mut groupbox_hwnds = Vec::new();
             let mut tab_order = Vec::new();
             let mut child = |class: PCWSTR,
                              text: &str,
@@ -1109,6 +1318,9 @@ impl SettingsDialog {
                     }
                 };
                 child_hwnds.push(control);
+                if style.0 == BS_GROUPBOX as u32 {
+                    groupbox_hwnds.push(control);
+                }
                 if id != 0 {
                     tab_order.push(control);
                 }
@@ -1331,6 +1543,15 @@ impl SettingsDialog {
                 return Err(error);
             }
 
+            let initial_mode = resolve_theme_mode();
+            let initial_palette = active_palette(initial_mode);
+            let initial_brush = CreateSolidBrush(rgb_to_colorref(initial_palette.window_bg));
+            let theme_state = Box::into_raw(Box::new(SettingsThemeState {
+                palette: initial_palette,
+                bg_brush: initial_brush,
+            }));
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, theme_state as isize);
+
             let mut dialog = Self {
                 hwnd,
                 draft: original,
@@ -1338,6 +1559,7 @@ impl SettingsDialog {
                 sound_combo,
                 hotkey_items,
                 child_hwnds,
+                groupbox_hwnds,
                 tab_order,
                 size_slider,
                 volume_slider,
@@ -1348,6 +1570,7 @@ impl SettingsDialog {
                 capturing: None,
                 capture_mods: Modifiers::default(),
             };
+            dialog.set_theme(initial_mode);
             dialog.sync_controls();
             Ok(dialog)
         }
@@ -1532,14 +1755,72 @@ impl SettingsDialog {
         }
     }
 
-    fn set_theme(&self, dark: bool) {
-        allow_dark_mode(self.hwnd, dark);
-        for hwnd in &self.child_hwnds {
-            allow_dark_mode(*hwnd, dark);
-        }
-        set_title_bar_theme(self.hwnd, dark);
+    fn set_theme(&self, mode: ThemeMode) {
+        let dark = mode == ThemeMode::Dark;
+        let palette = active_palette(mode);
         unsafe {
-            let _ = InvalidateRect(self.hwnd, None, true);
+            let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut SettingsThemeState;
+            if !ptr.is_null() {
+                let state = &mut *ptr;
+                let new_brush = CreateSolidBrush(rgb_to_colorref(palette.window_bg));
+                if !state.bg_brush.0.is_null() {
+                    let _ = DeleteObject(state.bg_brush);
+                }
+                state.palette = palette;
+                state.bg_brush = new_brush;
+            }
+        }
+
+        allow_dark_mode(self.hwnd, dark);
+        set_title_bar_theme(self.hwnd, dark);
+
+        let standard_subapp = match mode {
+            ThemeMode::Dark => "DarkMode_Explorer",
+            ThemeMode::Light => "Explorer",
+            ThemeMode::HighContrast => "",
+        };
+        let combo_subapp = match mode {
+            ThemeMode::Dark => "DarkMode_CFD",
+            ThemeMode::Light => "Explorer",
+            ThemeMode::HighContrast => "",
+        };
+        let subid = match mode {
+            ThemeMode::HighContrast => Some(""),
+            ThemeMode::Light | ThemeMode::Dark => None,
+        };
+
+        for &hwnd in &self.child_hwnds {
+            allow_dark_mode(hwnd, dark);
+            if hwnd == self.style_combo || hwnd == self.sound_combo {
+                set_window_theme(hwnd, combo_subapp, subid);
+                let mut info = COMBOBOXINFO {
+                    cbSize: std::mem::size_of::<COMBOBOXINFO>() as u32,
+                    ..Default::default()
+                };
+                if unsafe { GetComboBoxInfo(hwnd, &mut info).is_ok() } && !info.hwndList.0.is_null()
+                {
+                    allow_dark_mode(info.hwndList, dark);
+                    set_window_theme(info.hwndList, standard_subapp, subid);
+                }
+            } else if self.groupbox_hwnds.contains(&hwnd) {
+                match mode {
+                    ThemeMode::Light => set_window_theme(hwnd, "Explorer", None),
+                    ThemeMode::Dark | ThemeMode::HighContrast => {
+                        set_window_theme(hwnd, "", Some(""));
+                    }
+                }
+            } else {
+                set_window_theme(hwnd, standard_subapp, subid);
+            }
+        }
+
+        unsafe {
+            let _ = RedrawWindow(
+                self.hwnd,
+                None,
+                None,
+                RDW_ALLCHILDREN | RDW_INVALIDATE | RDW_ERASE,
+            );
         }
     }
 
@@ -1583,6 +1864,14 @@ impl Drop for SettingsDialog {
         SETTINGS_DIALOG_HWND.store(0, Ordering::SeqCst);
         HOTKEY_CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
         unsafe {
+            let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut SettingsThemeState;
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+            if !ptr.is_null() {
+                let state = Box::from_raw(ptr);
+                if !state.bg_brush.0.is_null() {
+                    let _ = DeleteObject(state.bg_brush);
+                }
+            }
             let _ = DeleteObject(self.font);
             let _ = DestroyWindow(self.hwnd);
         }
@@ -2132,12 +2421,12 @@ impl Win32Platform {
     }
 
     fn apply_theme(&mut self) {
-        let dark = apps_use_dark_mode();
+        let mode = resolve_theme_mode();
         if let Some(dialog) = &self.settings_dialog {
-            dialog.set_theme(dark);
+            dialog.set_theme(mode);
         }
         if let Some(status) = &mut self.status {
-            status.set_theme(dark);
+            status.set_theme(mode);
         }
     }
 
@@ -2435,6 +2724,7 @@ fn main() {
         )
         .expect("Failed to create overlay window");
 
+        init_preferred_app_mode();
         let controls = create_tray_icon();
         let state = Arc::new(OverlayState::new());
         let mut initial_failures = Vec::new();
@@ -2478,6 +2768,47 @@ mod tests {
     fn colorref_to_rgb_reads_bgr_order() {
         assert_eq!(colorref_to_rgb(0x00804020), (0x20, 0x40, 0x80));
         assert_eq!(colorref_to_rgb(0x00FFFFFF), (255, 255, 255));
+        assert_eq!(rgb_to_colorref((0x20, 0x40, 0x80)), COLORREF(0x00804020));
+    }
+
+    #[test]
+    fn theme_palettes_distinguish_light_dark_and_high_contrast() {
+        let sys_win = (0, 0, 0);
+        let sys_win_text = (255, 255, 0);
+        let sys_btn_face = (16, 16, 16);
+        let sys_btn_text = (0, 255, 255);
+
+        let light = palette_for_mode(
+            ThemeMode::Light,
+            sys_win,
+            sys_win_text,
+            sys_btn_face,
+            sys_btn_text,
+        );
+        let dark = palette_for_mode(
+            ThemeMode::Dark,
+            sys_win,
+            sys_win_text,
+            sys_btn_face,
+            sys_btn_text,
+        );
+        let hc = palette_for_mode(
+            ThemeMode::HighContrast,
+            sys_win,
+            sys_win_text,
+            sys_btn_face,
+            sys_btn_text,
+        );
+
+        assert!(light.window_bg.0 > 200 && light.text_fg.0 < 50);
+        assert!(dark.window_bg.0 < 50 && dark.text_fg.0 > 200);
+        assert_eq!(hc.window_bg, sys_win);
+        assert_eq!(hc.text_fg, sys_win_text);
+        assert_eq!(hc.pill_text, sys_btn_text);
+        assert_eq!(
+            hc.pill_bg,
+            (sys_btn_face.0, sys_btn_face.1, sys_btn_face.2, 245)
+        );
     }
 
     #[test]
@@ -2520,17 +2851,21 @@ mod tests {
     }
 
     #[test]
-    fn status_text_composites_white_over_the_panel() {
+    fn status_text_composites_target_color_over_the_panel() {
         let mut panel = [0u8, 0, 0, 0];
-        composite_status_text(&mut panel, &[128]);
+        composite_status_text(&mut panel, &[128], (255, 255, 255));
         assert_eq!(panel, [128, 128, 128, 128]);
 
         let mut panel = [255, 0, 0, 255];
-        composite_status_text(&mut panel, &[255]);
+        composite_status_text(&mut panel, &[255], (255, 255, 255));
         assert_eq!(panel, [255, 255, 255, 255]);
 
+        let mut panel = [249, 249, 249, 255];
+        composite_status_text(&mut panel, &[255], (27, 27, 27));
+        assert_eq!(panel, [27, 27, 27, 255]);
+
         let mut panel = [10, 20, 30, 40];
-        composite_status_text(&mut panel, &[0]);
+        composite_status_text(&mut panel, &[0], (255, 255, 255));
         assert_eq!(panel, [10, 20, 30, 40]);
     }
 
@@ -2630,6 +2965,7 @@ mod tests {
     #[test]
     fn menu_quit_event_is_delivered_on_the_first_message() {
         let hwnd = test_window();
+        init_preferred_app_mode();
         let controls = create_tray_icon();
         let tray_hwnd = tray_window();
         let quit_id = quit_command_id(tray_hwnd);
