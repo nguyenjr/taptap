@@ -1,6 +1,16 @@
 # TapTap
 
-**TapTap** is a lightweight, high-performance animated mouse cursor overlay for Windows. Built in native Rust with the Win32 API, it replaces the system cursor with a spring-driven cartoon glove that reacts to rapid clicking with comic-book impact lines and synthesized sounds.
+**TapTap** is a lightweight, high-performance animated mouse cursor overlay for Windows. Built in native Rust with the Win32 API, it replaces the system cursor with a spring-driven cartoon hand that reacts to rapid clicking with comic-book impact lines and synthesized sounds.
+
+![TapTap Demo](docs/assets/taptap-demo.gif)
+
+---
+
+## Hand Styles
+
+| Classic | Gingerbread |
+| :---: | :---: |
+| <img src="docs/assets/classic-combo.png" alt="Classic Hand with Combo Heat" width="220" /> | <img src="docs/assets/gingerbread-combo.png" alt="Gingerbread Hand with Impact" width="220" /> |
 
 ---
 
@@ -109,8 +119,8 @@ Release builds run without a console window.
 Releases are published automatically when a version tag is pushed:
 
 ```bash
-git tag -a v0.1.0 -m "Release 0.1.0"
-git push origin v0.1.0
+git tag -a v0.2.0 -m "Release 0.2.0"
+git push origin v0.2.0
 ```
 
 The `release` workflow builds `taptap.exe` and attaches it to a GitHub Release with generated notes. Tag only commits that have passed CI on `main`.
