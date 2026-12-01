@@ -219,6 +219,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "opens OS audio output stream"]
     fn play_poke_accepts_every_preset() {
         let engine = AudioEngine::new();
         for preset in [
