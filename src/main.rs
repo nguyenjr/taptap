@@ -741,7 +741,9 @@ unsafe extern "system" fn settings_wnd_proc(
             return LRESULT(state.bg_brush.0 as isize);
         }
     }
-    if matches!(msg, WM_COMMAND | WM_HSCROLL | WM_CLOSE) {
+    if matches!(msg, WM_COMMAND | WM_HSCROLL | WM_CLOSE)
+        || (msg == WM_ACTIVATE && (wparam.0 & 0xFFFF) == 0)
+    {
         let _ = PostMessageW(hwnd, WM_APP + msg, wparam, lparam);
         return LRESULT(0);
     }
@@ -1161,6 +1163,9 @@ fn wide_text(text: &str) -> Vec<u16> {
 }
 
 fn click_allowed_in_presentation(x: i32, y: i32) -> bool {
+    if !cfg!(debug_assertions) {
+        return false;
+    }
     let raw = SETTINGS_DIALOG_HWND.load(Ordering::SeqCst);
     if raw != 0 {
         let hwnd = HWND(raw as *mut _);
@@ -1297,10 +1302,11 @@ impl SettingsDialog {
                              h: i32,
                              id: usize| {
                 let label = wide_text(text);
-                let tab_stop = if id == 0 {
-                    WINDOW_STYLE::default()
-                } else {
+                let is_tab_stop = id != 0 && id != ID_WARNING;
+                let tab_stop = if is_tab_stop {
                     WS_TABSTOP
+                } else {
+                    WINDOW_STYLE::default()
                 };
                 let control = match CreateWindowExW(
                     WINDOW_EX_STYLE::default(),
@@ -1330,7 +1336,7 @@ impl SettingsDialog {
                 if class.as_wide() == w!("Button").as_wide() && style.0 == BS_GROUPBOX as u32 {
                     groupbox_hwnds.push(control);
                 }
-                if id != 0 {
+                if is_tab_stop {
                     tab_order.push(control);
                 }
                 control
@@ -1599,6 +1605,9 @@ impl SettingsDialog {
         let Some((hotkey, hwnd)) = self.hotkey_control(id) else {
             return;
         };
+        if self.capturing.is_some() {
+            self.sync_controls();
+        }
         self.capturing = Some(hotkey);
         self.capture_mods = Modifiers::default();
         HOTKEY_CAPTURE_ACTIVE.store(true, Ordering::SeqCst);
@@ -2456,7 +2465,12 @@ impl Win32Platform {
                     return SettingsMessage::Handled;
                 }
                 id if dialog.hotkey_control(id).is_some() => {
-                    dialog.start_capture(id);
+                    let notification = (msg.wParam.0 >> 16) & 0xFFFF;
+                    if notification == BN_CLICKED as usize {
+                        dialog.start_capture(id);
+                    } else if notification == BN_KILLFOCUS as usize && dialog.capturing.is_some() {
+                        dialog.cancel_capture();
+                    }
                     return SettingsMessage::Handled;
                 }
                 _ => {}
@@ -2465,6 +2479,15 @@ impl Win32Platform {
 
         if msg.message == WM_HSCROLL && msg.hwnd == dialog.hwnd {
             return SettingsMessage::Event(dialog.read_controls());
+        }
+
+        if msg.message == WM_ACTIVATE
+            && msg.hwnd == dialog.hwnd
+            && (msg.wParam.0 & 0xFFFF) == 0
+            && dialog.capturing.is_some()
+        {
+            dialog.cancel_capture();
+            return SettingsMessage::Handled;
         }
 
         if msg.message == WM_CLOSE && msg.hwnd == dialog.hwnd {
@@ -2488,7 +2511,7 @@ impl Win32Platform {
             }
         }
 
-        if msg.message == WM_KEYDOWN
+        if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN)
             && dialog.capturing.is_some()
             && dialog
                 .hotkey_items
@@ -2594,7 +2617,17 @@ impl Platform for Win32Platform {
                             continue;
                         }
                         if vk == 0x0D {
-                            dialog.close();
+                            let id = unsafe { GetDlgCtrlID(self.msg.hwnd) } as usize;
+                            if id == ID_CLOSE
+                                || id == ID_RESTORE_DEFAULTS
+                                || dialog.hotkey_control(id).is_some()
+                            {
+                                unsafe {
+                                    SendMessageW(self.msg.hwnd, BM_CLICK, WPARAM(0), LPARAM(0));
+                                }
+                            } else {
+                                dialog.close();
+                            }
                             continue;
                         }
                     }

@@ -80,17 +80,18 @@ impl App {
             }
             Event::SettingsChanged(settings) => {
                 let previous = self.state.settings();
-                if previous == settings {
+                self.state.apply(Command::SettingsLoaded(settings));
+                let updated = self.state.settings();
+                if previous == updated {
                     return;
                 }
-                self.state.apply(Command::SettingsLoaded(settings));
                 platform.emit(Effect::StateChanged);
-                if previous.sound != settings.sound {
-                    platform.emit(Effect::PreviewClickSound(settings.sound));
+                if previous.sound != updated.sound {
+                    platform.emit(Effect::PreviewClickSound(updated.sound));
                 }
-                platform.emit(Effect::SaveSettings(settings));
-                if previous.hotkeys != settings.hotkeys {
-                    platform.emit(Effect::RegisterHotkeys(settings.hotkeys));
+                platform.emit(Effect::SaveSettings(updated));
+                if previous.hotkeys != updated.hotkeys {
+                    platform.emit(Effect::RegisterHotkeys(updated.hotkeys));
                 }
             }
             Event::OpenSettings => platform.emit(Effect::OpenSettings),
@@ -487,6 +488,28 @@ mod tests {
         assert!(platform
             .effects
             .contains(&Effect::PreviewClickSound(SoundPreset::Bell)));
+    }
+
+    #[test]
+    fn settings_changes_clamp_before_saving_and_dedup() {
+        let mut platform = FakePlatform::new(vec![]);
+        let mut app = App::new(Arc::new(OverlayState::new()));
+        let unclamped = Settings {
+            scale_pct: 999,
+            volume: 200,
+            ..Default::default()
+        };
+        app.handle(Event::SettingsChanged(unclamped), &mut platform);
+        let expected = Settings {
+            scale_pct: 200,
+            volume: 100,
+            ..Default::default()
+        };
+        assert!(platform.effects.contains(&Effect::SaveSettings(expected)));
+
+        platform.effects.clear();
+        app.handle(Event::SettingsChanged(unclamped), &mut platform);
+        assert!(platform.effects.is_empty());
     }
 
     #[test]

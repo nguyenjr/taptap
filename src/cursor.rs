@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use windows::Win32::Foundation::BOOL;
 use windows::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_CLOSE_EVENT, CTRL_C_EVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -8,7 +8,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SYSTEM_CURSOR_ID,
 };
 
-static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
+static CURSOR_HIDDEN: Mutex<bool> = Mutex::new(false);
 
 const CURSOR_IDS: [SYSTEM_CURSOR_ID; 13] = [
     OCR_NORMAL,
@@ -46,7 +46,10 @@ pub fn install_failsafes() {
 }
 
 pub fn hide_system_cursors() {
-    if CURSOR_HIDDEN.swap(true, Ordering::SeqCst) {
+    let mut hidden = CURSOR_HIDDEN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if *hidden {
         return;
     }
 
@@ -66,19 +69,27 @@ pub fn hide_system_cursors() {
         ) {
             for id in CURSOR_IDS {
                 if let Ok(copied_icon) = CopyIcon(HICON(blank_cursor.0)) {
-                    let _ = SetSystemCursor(HCURSOR(copied_icon.0), id);
+                    let cursor = HCURSOR(copied_icon.0);
+                    if SetSystemCursor(cursor, id).is_err() {
+                        let _ = DestroyCursor(cursor);
+                    }
                 }
             }
             let _ = DestroyCursor(blank_cursor);
+            *hidden = true;
         }
     }
 }
 
 pub fn restore_system_cursors() {
-    if !CURSOR_HIDDEN.swap(false, Ordering::SeqCst) {
+    let mut hidden = CURSOR_HIDDEN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !*hidden {
         return;
     }
     unsafe {
         let _ = SystemParametersInfoW(SPI_SETCURSORS, 0, None, SPIF_SENDCHANGE);
     }
+    *hidden = false;
 }
