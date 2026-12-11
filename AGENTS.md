@@ -26,7 +26,7 @@ Windows-only Rust app: Win32 overlay driven by the `windows` 0.58 crate. Require
 - Tray menu: `menu_bindings()` in `main.rs` is the single source for item IDs, labels and `MenuAction`s (hand rows come from `HAND_STYLES`); `menu_action` is a table lookup with a direct unit test. Add menu items there.
 - `src/hand_art.rs` is shared SVG markup: `#[path]`-included by `build.rs` (generates the .ico), rendered for the runtime hand (`physics_render.rs`) and tray icon (`main.rs`). Edit it and all three change; no image assets. `HAND_STYLES` is the append-only registry (id, menu id, label, markup, silhouette, arm spec) for Classic/Gingerbread and future Hands — add a row, never reorder.
 - `src/audio.rs` synthesizes all five WAVs in memory at startup (rodio, `wav` feature only); no audio assets.
-- `src/cursor.rs` swaps all 13 system cursors for a blank cursor and restores them on shutdown, panic, Ctrl-C and Ctrl-close — don't leave cursors hidden while debugging.
+- `src/cursor.rs` swaps all 13 system cursors for a blank cursor and restores them on shutdown, panic, Ctrl-C and Ctrl-close; a hidden watchdog child process (`--restore-cursors`) restores them if the app is force-killed — don't leave cursors hidden while debugging.
 - Settings: `%APPDATA%\taptap\settings.txt` (or `settings.txt` in cwd when `APPDATA` unset), `key=value` for `scale_pct`/`hand_style`/`sound`/`volume` and five `hotkey_*` entries in `<mods>:<vk>` decimal form; saved via temp file + rename. Scale clamps to 50–200, volume to 0–100.
 
 ## Agent workflows

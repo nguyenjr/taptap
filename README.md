@@ -57,7 +57,7 @@ Right-click the tray icon to:
 - Open the Settings window.
 - Quit.
 
-While the overlay is Active, Presentation Mode deliberately suppresses mouse clicks across the desktop, so the tray cannot be used while it is on — use the hotkeys to leave that state or quit. Toggling the overlay Inactive ends click suppression.
+While the overlay is Active, Presentation Mode deliberately suppresses mouse clicks across the desktop, so the tray cannot be used while it is on — use the hotkeys to leave that state or quit. Toggling the overlay Inactive ends click suppression. If the Global Hotkey for Presentation Mode could not be registered, Presentation Mode turns itself off so the mouse stays usable.
 
 ---
 

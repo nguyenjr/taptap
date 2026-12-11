@@ -17,9 +17,7 @@ use hand_art::{glove_markup, HandArtParams, HandStyle, HAND_STYLES};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use overlay_state::{OverlayState, OverlayStateSnapshot};
 use physics_render::{PokeAnimator, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y};
-use platform::{
-    Effect, Event, Hotkey, MenuAction, MouseButtonEvent, NotifyKind, Platform, HOTKEYS, HOTKEY_IDS,
-};
+use platform::{Effect, Event, Hotkey, MenuAction, NotifyKind, Platform, HOTKEYS, HOTKEY_IDS};
 use resvg::usvg::{Options, Tree};
 use settings::{
     format_hotkey_spec, format_modifiers, modifier_flag_for_key, HotkeyMap, HotkeySpec, Modifiers,
@@ -47,7 +45,7 @@ use windows::Win32::Graphics::Gdi::{
     BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, COLOR_BTNTEXT,
     COLOR_WINDOW, COLOR_WINDOWTEXT, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY,
     DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, HBITMAP, HBRUSH,
-    HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    HDC, HFONT, HGDIOBJ, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, TEXTMETRICW,
     TRANSPARENT,
 };
@@ -122,28 +120,18 @@ struct HookContext {
     mouse_x: AtomicI32,
     mouse_y: AtomicI32,
     input_tx: Sender<InputEvent>,
-    event_tx: Sender<Event>,
-    hwnd_raw: isize,
 }
 
 static HOOK_STATE: OnceLock<Arc<HookContext>> = OnceLock::new();
 
 impl HookContext {
-    fn new(
-        state: Arc<OverlayState>,
-        input_tx: Sender<InputEvent>,
-        event_tx: Sender<Event>,
-        hwnd: HWND,
-        initial_cursor: POINT,
-    ) -> Self {
+    fn new(state: Arc<OverlayState>, input_tx: Sender<InputEvent>, initial_cursor: POINT) -> Self {
         Self {
             state,
             running: AtomicBool::new(true),
             mouse_x: AtomicI32::new(initial_cursor.x),
             mouse_y: AtomicI32::new(initial_cursor.y),
             input_tx,
-            event_tx,
-            hwnd_raw: hwnd.0 as isize,
         }
     }
 
@@ -760,31 +748,22 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
         ctx.mouse_y.store(hook_struct.pt.y, Ordering::Relaxed);
 
         let msg = wparam.0 as u32;
-        let button = if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK {
-            Some(MouseButtonEvent::LeftDown)
+        let animation = if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK {
+            Some(InputEvent::LeftDown)
         } else if msg == WM_LBUTTONUP {
-            Some(MouseButtonEvent::LeftUp)
+            Some(InputEvent::LeftUp)
         } else if msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP || msg == WM_RBUTTONDBLCLK {
-            Some(MouseButtonEvent::Right)
+            Some(InputEvent::RightEvent)
         } else {
             None
         };
 
-        if let Some(button) = button {
+        if let Some(animation) = animation {
             if ctx.state.snapshot().active {
-                let animation = match button {
-                    MouseButtonEvent::LeftDown => InputEvent::LeftDown,
-                    MouseButtonEvent::LeftUp => InputEvent::LeftUp,
-                    MouseButtonEvent::Right => InputEvent::RightEvent,
-                };
                 let _ = ctx.input_tx.try_send(animation);
             }
-
-            let _ = ctx.event_tx.try_send(Event::MouseButton(button));
-            unsafe {
-                let _ = PostMessageW(HWND(ctx.hwnd_raw as *mut _), WM_APP, WPARAM(0), LPARAM(0));
-            }
             if ctx.state.suppresses_clicks()
+                && PRESENTATION_HOTKEY_REGISTERED.load(Ordering::SeqCst)
                 && !click_allowed_in_presentation(hook_struct.pt.x, hook_struct.pt.y)
             {
                 return LRESULT(1);
@@ -795,11 +774,15 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
 }
 
 fn query_monitor_dpi_scale(x: i32, y: i32) -> f32 {
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    monitor_dpi_scale(monitor)
+}
+
+fn monitor_dpi_scale(monitor: HMONITOR) -> f32 {
     unsafe {
-        let hmon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
         let mut dpi_x = 96u32;
         let mut dpi_y = 96u32;
-        if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok() {
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok() {
             (dpi_x as f32 / 96.0).clamp(1.0, 2.25)
         } else {
             1.0
@@ -1138,6 +1121,7 @@ impl Drop for StatusWindow {
 }
 
 static HOTKEY_CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PRESENTATION_HOTKEY_REGISTERED: AtomicBool = AtomicBool::new(true);
 static SETTINGS_DIALOG_HWND: AtomicIsize = AtomicIsize::new(0);
 static TRAY_RECT: Mutex<RECT> = Mutex::new(RECT {
     left: 0,
@@ -1192,6 +1176,47 @@ enum SettingsMessage {
     Ignored,
     Handled,
     Event(Event),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsIntent {
+    Close,
+    RestoreDefaults,
+    ResizeDropdown(usize),
+    ReadControls,
+    CommitEdit(usize),
+    StartCapture(usize),
+    CancelCapture,
+    Ignore,
+}
+
+fn hotkey_index(id: usize) -> Option<usize> {
+    id.checked_sub(ID_HOTKEY_BASE)
+        .filter(|index| *index < HOTKEY_BINDINGS.len())
+}
+
+fn settings_intent(id: usize, notification: usize) -> SettingsIntent {
+    match id {
+        ID_CLOSE if notification == BN_CLICKED as usize => SettingsIntent::Close,
+        ID_RESTORE_DEFAULTS if notification == BN_CLICKED as usize => {
+            SettingsIntent::RestoreDefaults
+        }
+        ID_STYLE_COMBO | ID_SOUND_COMBO if notification == CBN_DROPDOWN as usize => {
+            SettingsIntent::ResizeDropdown(id)
+        }
+        ID_STYLE_COMBO | ID_SOUND_COMBO => SettingsIntent::ReadControls,
+        ID_SIZE_LABEL | ID_VOLUME_LABEL if notification == EN_KILLFOCUS as usize => {
+            SettingsIntent::CommitEdit(id)
+        }
+        ID_SIZE_LABEL | ID_VOLUME_LABEL => SettingsIntent::Ignore,
+        _ if hotkey_index(id).is_some() && notification == BN_CLICKED as usize => {
+            SettingsIntent::StartCapture(id)
+        }
+        _ if hotkey_index(id).is_some() && notification == BN_KILLFOCUS as usize => {
+            SettingsIntent::CancelCapture
+        }
+        _ => SettingsIntent::Ignore,
+    }
 }
 
 struct SettingsThemeState {
@@ -1594,7 +1619,7 @@ impl SettingsDialog {
     }
 
     fn hotkey_control(&self, id: usize) -> Option<(Hotkey, HWND)> {
-        let index = id.checked_sub(ID_HOTKEY_BASE)?;
+        let index = hotkey_index(id)?;
         Some((
             HOTKEY_BINDINGS.get(index)?.hotkey,
             self.hotkey_items.get(index)?.1,
@@ -1953,172 +1978,224 @@ impl Drop for SettingsDialog {
     }
 }
 
+fn guard_render_thread(work: impl FnOnce(), on_failure: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+        on_failure();
+    }
+}
+
 fn spawn_render_thread(
     hwnd_raw: isize,
     rx: Receiver<InputEvent>,
     error_tx: Sender<String>,
     ctx: Arc<HookContext>,
 ) -> JoinHandle<()> {
+    const RENDER_FAILED_MESSAGE: &str = "The hand renderer stopped unexpectedly.";
     std::thread::spawn(move || {
         let hwnd = HWND(hwnd_raw as *mut _);
-        let mut animator = PokeAnimator::new();
-        let audio = AudioEngine::new();
-
-        let (resources, bits_ptr) = unsafe {
-            let screen_dc = GetDC(None);
-            let mem_dc = CreateCompatibleDC(screen_dc);
-
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: CANVAS_SIZE as i32,
-                    biHeight: -(CANVAS_SIZE as i32),
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-
-            let mut bits_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
-            match CreateDIBSection(
-                mem_dc,
-                &bmi,
-                DIB_RGB_COLORS,
-                &mut bits_ptr,
-                HANDLE::default(),
-                0,
-            ) {
-                Ok(hbitmap) => {
-                    let old_obj = SelectObject(mem_dc, hbitmap);
-                    (
-                        Ok(RenderResources {
-                            screen_dc,
-                            mem_dc,
-                            hbitmap,
-                            old_obj,
-                        }),
-                        bits_ptr,
-                    )
-                }
-                Err(error) => {
-                    let _ = DeleteDC(mem_dc);
-                    let _ = ReleaseDC(None, screen_dc);
-                    (Err(error), bits_ptr)
-                }
-            }
-        };
-
-        let (resources, bits_ptr) = match resources {
-            Ok(resources) => (resources, bits_ptr),
-            Err(error) => {
-                if cfg!(debug_assertions) {
-                    eprintln!("TapTap: render surface error: {error:?}");
-                }
-                let _ = error_tx.send("Could not create the render surface.".to_string());
+        let panic_tx = error_tx.clone();
+        guard_render_thread(
+            || run_render_thread(hwnd, rx, error_tx, ctx),
+            || {
+                let _ = panic_tx.send(RENDER_FAILED_MESSAGE.to_string());
                 unsafe {
                     let _ = PostMessageW(hwnd, WM_APP, WPARAM(0), LPARAM(0));
                 }
-                return;
-            }
+            },
+        );
+    })
+}
+
+fn run_render_thread(
+    hwnd: HWND,
+    rx: Receiver<InputEvent>,
+    error_tx: Sender<String>,
+    ctx: Arc<HookContext>,
+) {
+    let mut animator = PokeAnimator::new();
+    let audio = AudioEngine::new();
+
+    let (resources, bits_ptr) = unsafe {
+        let screen_dc = GetDC(None);
+        let mem_dc = CreateCompatibleDC(screen_dc);
+
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: CANVAS_SIZE as i32,
+                biHeight: -(CANVAS_SIZE as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
         };
 
-        unsafe {
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
-
-            let mut last_tick = Instant::now();
-            let mut frame_count: u32 = 0;
-
-            while ctx.running.load(Ordering::Relaxed) {
-                let now = Instant::now();
-                let dt = (now - last_tick).as_secs_f32().min(0.05);
-                last_tick = now;
-
-                let mut force_topmost = false;
-
-                while let Ok(ev) = rx.try_recv() {
-                    match ev {
-                        InputEvent::LeftDown => {
-                            animator.trigger_click(true);
-                            let snapshot = ctx.state.snapshot();
-                            audio.play_poke(animator.combo_heat, snapshot.sound, snapshot.volume);
-                            force_topmost = true;
-                        }
-                        InputEvent::LeftUp => {
-                            animator.trigger_click(false);
-                            force_topmost = true;
-                        }
-                        InputEvent::RightEvent => {
-                            force_topmost = true;
-                        }
-                        InputEvent::PreviewClickSound(preset) => {
-                            let volume = ctx.state.snapshot().volume;
-                            audio.play_poke(0.0, preset, volume);
-                        }
-                    }
-                }
-
-                let snapshot = ctx.state.snapshot();
-                if !snapshot.active {
-                    std::thread::sleep(Duration::from_millis(16));
-                    continue;
-                }
-
-                frame_count = frame_count.wrapping_add(1);
-                if force_topmost || frame_count.is_multiple_of(10) {
-                    let _ = SetWindowPos(
-                        hwnd,
-                        HWND_TOPMOST,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING,
-                    );
-                }
-
-                let (mx, my) = ctx.mouse_position();
-                let dpi_scale = query_monitor_dpi_scale(mx, my);
-                let user_scale = snapshot.scale_pct as f32 / 100.0;
-
-                animator.step(dt, user_scale);
-                let pixels = animator.render_bgra(dpi_scale, user_scale, snapshot.hand_style);
-
-                std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits_ptr as *mut u8, pixels.len());
-
-                let dst_pt = POINT {
-                    x: mx - HOTSPOT_X,
-                    y: my - HOTSPOT_Y,
-                };
-                let wnd_size = SIZE {
-                    cx: CANVAS_SIZE as i32,
-                    cy: CANVAS_SIZE as i32,
-                };
-                let src_pt = POINT { x: 0, y: 0 };
-
-                let _ = UpdateLayeredWindow(
-                    hwnd,
-                    resources.screen_dc,
-                    Some(&dst_pt),
-                    Some(&wnd_size),
-                    resources.mem_dc,
-                    Some(&src_pt),
-                    COLORREF(0),
-                    Some(&blend),
-                    ULW_ALPHA,
-                );
-
-                std::thread::sleep(Duration::from_millis(8));
+        let mut bits_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+        match CreateDIBSection(
+            mem_dc,
+            &bmi,
+            DIB_RGB_COLORS,
+            &mut bits_ptr,
+            HANDLE::default(),
+            0,
+        ) {
+            Ok(hbitmap) => {
+                let old_obj = SelectObject(mem_dc, hbitmap);
+                (
+                    Ok(RenderResources {
+                        screen_dc,
+                        mem_dc,
+                        hbitmap,
+                        old_obj,
+                    }),
+                    bits_ptr,
+                )
+            }
+            Err(error) => {
+                let _ = DeleteDC(mem_dc);
+                let _ = ReleaseDC(None, screen_dc);
+                (Err(error), bits_ptr)
             }
         }
-        drop(resources);
-    })
+    };
+
+    let (resources, bits_ptr) = match resources {
+        Ok(resources) => (resources, bits_ptr),
+        Err(error) => {
+            if cfg!(debug_assertions) {
+                eprintln!("TapTap: render surface error: {error:?}");
+            }
+            let _ = error_tx.send("Could not create the render surface.".to_string());
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_APP, WPARAM(0), LPARAM(0));
+            }
+            return;
+        }
+    };
+
+    unsafe {
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+
+        let mut last_tick = Instant::now();
+        let mut frame_count: u32 = 0;
+        let mut painted = false;
+        let mut last_position = (i32::MIN, i32::MIN);
+        let mut last_hand = HandStyle::default();
+        let mut last_scale = u32::MAX;
+        let mut last_dpi: Option<(HMONITOR, f32)> = None;
+
+        while ctx.running.load(Ordering::Relaxed) {
+            let now = Instant::now();
+            let dt = (now - last_tick).as_secs_f32().min(0.05);
+            last_tick = now;
+
+            let mut force_topmost = false;
+
+            while let Ok(ev) = rx.try_recv() {
+                match ev {
+                    InputEvent::LeftDown => {
+                        animator.trigger_click(true);
+                        let snapshot = ctx.state.snapshot();
+                        audio.play_poke(animator.combo_heat, snapshot.sound, snapshot.volume);
+                        force_topmost = true;
+                    }
+                    InputEvent::LeftUp => {
+                        animator.trigger_click(false);
+                        force_topmost = true;
+                    }
+                    InputEvent::RightEvent => {
+                        force_topmost = true;
+                    }
+                    InputEvent::PreviewClickSound(preset) => {
+                        let volume = ctx.state.snapshot().volume;
+                        audio.play_poke(0.0, preset, volume);
+                    }
+                }
+            }
+
+            let snapshot = ctx.state.snapshot();
+            if !snapshot.active {
+                std::thread::sleep(Duration::from_millis(16));
+                continue;
+            }
+
+            let (mx, my) = ctx.mouse_position();
+            let user_scale = snapshot.scale_pct as f32 / 100.0;
+            let animating = animator.step(dt, user_scale);
+            let changed = (mx, my) != last_position
+                || snapshot.hand_style != last_hand
+                || snapshot.scale_pct != last_scale;
+
+            frame_count = frame_count.wrapping_add(1);
+            if force_topmost || frame_count.is_multiple_of(10) {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING,
+                );
+            }
+
+            if painted && !(animating || changed || force_topmost) {
+                std::thread::sleep(Duration::from_millis(8));
+                continue;
+            }
+            painted = true;
+            last_position = (mx, my);
+            last_hand = snapshot.hand_style;
+            last_scale = snapshot.scale_pct;
+
+            let dpi_scale = {
+                let monitor = MonitorFromPoint(POINT { x: mx, y: my }, MONITOR_DEFAULTTONEAREST);
+                match last_dpi {
+                    Some((cached, scale)) if cached == monitor => scale,
+                    _ => {
+                        let scale = monitor_dpi_scale(monitor);
+                        last_dpi = Some((monitor, scale));
+                        scale
+                    }
+                }
+            };
+            let pixels = animator.render_bgra(dpi_scale, user_scale, snapshot.hand_style);
+
+            std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits_ptr as *mut u8, pixels.len());
+
+            let dst_pt = POINT {
+                x: mx - HOTSPOT_X,
+                y: my - HOTSPOT_Y,
+            };
+            let wnd_size = SIZE {
+                cx: CANVAS_SIZE as i32,
+                cy: CANVAS_SIZE as i32,
+            };
+            let src_pt = POINT { x: 0, y: 0 };
+
+            let _ = UpdateLayeredWindow(
+                hwnd,
+                resources.screen_dc,
+                Some(&dst_pt),
+                Some(&wnd_size),
+                resources.mem_dc,
+                Some(&src_pt),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+    drop(resources);
 }
 
 #[derive(Clone)]
@@ -2328,7 +2405,11 @@ fn register_hotkeys(map: HotkeyMap) -> Vec<String> {
             let _ = UnregisterHotKey(None, id);
             let spec = map.spec(binding.hotkey);
             let mods = HOT_KEY_MODIFIERS(spec.mods.bits() | MOD_NOREPEAT.0);
-            if RegisterHotKey(None, id, mods, spec.vk).is_err() {
+            let registered = RegisterHotKey(None, id, mods, spec.vk).is_ok();
+            if binding.hotkey == Hotkey::TogglePresentation {
+                PRESENTATION_HOTKEY_REGISTERED.store(registered, Ordering::SeqCst);
+            }
+            if !registered {
                 failures.push(format!(
                     "Could not register the shortcut: {}.",
                     binding.display_label(map)
@@ -2357,7 +2438,6 @@ struct Win32Platform {
     state: Arc<OverlayState>,
     hook_ctx: Arc<HookContext>,
     input_rx: Receiver<InputEvent>,
-    event_rx: Receiver<Event>,
     error_rx: Receiver<String>,
     error_tx: Sender<String>,
     startup_failures: Vec<String>,
@@ -2380,15 +2460,8 @@ impl Win32Platform {
         window_class: Option<(PCWSTR, HINSTANCE)>,
     ) -> Self {
         let (input_tx, input_rx) = unbounded();
-        let (event_tx, event_rx) = unbounded::<Event>();
         let (error_tx, error_rx) = unbounded::<String>();
-        let hook_ctx = Arc::new(HookContext::new(
-            state.clone(),
-            input_tx,
-            event_tx,
-            hwnd,
-            initial_cursor,
-        ));
+        let hook_ctx = Arc::new(HookContext::new(state.clone(), input_tx, initial_cursor));
         let _ = HOOK_STATE.set(hook_ctx.clone());
 
         let pending = VecDeque::new();
@@ -2401,7 +2474,6 @@ impl Win32Platform {
             state,
             hook_ctx,
             input_rx,
-            event_rx,
             error_rx,
             error_tx,
             startup_failures: initial_failures,
@@ -2430,50 +2502,49 @@ impl Win32Platform {
 
         if msg.message == WM_COMMAND && msg.hwnd == dialog.hwnd {
             let id = msg.wParam.0 & 0xFFFF;
-            match id {
-                ID_CLOSE => {
+            let notification = (msg.wParam.0 >> 16) & 0xFFFF;
+            match settings_intent(id, notification) {
+                SettingsIntent::Close => {
                     dialog.close();
                     return SettingsMessage::Handled;
                 }
-                ID_RESTORE_DEFAULTS => return SettingsMessage::Event(dialog.restore_defaults()),
-                ID_STYLE_COMBO | ID_SOUND_COMBO => {
-                    let notification = (msg.wParam.0 >> 16) & 0xFFFF;
-                    if notification == CBN_DROPDOWN as usize {
-                        let combo = if id == ID_STYLE_COMBO {
-                            dialog.style_combo
-                        } else {
-                            dialog.sound_combo
-                        };
-                        resize_combo_dropdown(combo);
-                        return SettingsMessage::Handled;
-                    }
-                    return SettingsMessage::Event(dialog.read_controls());
+                SettingsIntent::RestoreDefaults => {
+                    return SettingsMessage::Event(dialog.restore_defaults())
                 }
-                ID_SIZE_LABEL | ID_VOLUME_LABEL => {
-                    let notification = (msg.wParam.0 >> 16) & 0xFFFF;
-                    if notification == EN_KILLFOCUS as usize {
-                        let target = if id == ID_SIZE_LABEL {
-                            dialog.size_label
-                        } else {
-                            dialog.volume_label
-                        };
-                        return match dialog.commit_percentage_edit(target) {
-                            Some(event) => SettingsMessage::Event(event),
-                            None => SettingsMessage::Handled,
-                        };
-                    }
+                SettingsIntent::ResizeDropdown(id) => {
+                    let combo = if id == ID_STYLE_COMBO {
+                        dialog.style_combo
+                    } else {
+                        dialog.sound_combo
+                    };
+                    resize_combo_dropdown(combo);
                     return SettingsMessage::Handled;
                 }
-                id if dialog.hotkey_control(id).is_some() => {
-                    let notification = (msg.wParam.0 >> 16) & 0xFFFF;
-                    if notification == BN_CLICKED as usize {
-                        dialog.start_capture(id);
-                    } else if notification == BN_KILLFOCUS as usize && dialog.capturing.is_some() {
+                SettingsIntent::ReadControls => {
+                    return SettingsMessage::Event(dialog.read_controls())
+                }
+                SettingsIntent::CommitEdit(id) => {
+                    let target = if id == ID_SIZE_LABEL {
+                        dialog.size_label
+                    } else {
+                        dialog.volume_label
+                    };
+                    return match dialog.commit_percentage_edit(target) {
+                        Some(event) => SettingsMessage::Event(event),
+                        None => SettingsMessage::Handled,
+                    };
+                }
+                SettingsIntent::StartCapture(id) => {
+                    dialog.start_capture(id);
+                    return SettingsMessage::Handled;
+                }
+                SettingsIntent::CancelCapture => {
+                    if dialog.capturing.is_some() {
                         dialog.cancel_capture();
                     }
                     return SettingsMessage::Handled;
                 }
-                _ => {}
+                SettingsIntent::Ignore => {}
             }
         }
 
@@ -2558,9 +2629,6 @@ impl Win32Platform {
             if let Some(action) = menu_action(&event) {
                 self.pending.push_back(Event::Menu(action));
             }
-        }
-        while let Ok(event) = self.event_rx.try_recv() {
-            self.pending.push_back(event);
         }
         while let Ok(error) = self.error_rx.try_recv() {
             self.pending.push_back(Event::RenderFailed(error));
@@ -2703,6 +2771,9 @@ impl Platform for Win32Platform {
             Effect::RestoreSystemCursors => cursor::restore_system_cursors(),
             Effect::StateChanged => {
                 let snapshot = self.state.snapshot();
+                if snapshot.presentation && !PRESENTATION_HOTKEY_REGISTERED.load(Ordering::SeqCst) {
+                    self.pending.push_back(Event::PresentationUnavailable);
+                }
                 self.controls.sync_all(snapshot);
                 unsafe {
                     if snapshot.active {
@@ -2717,7 +2788,10 @@ impl Platform for Win32Platform {
                 }
                 if let Some(status) = &mut self.status {
                     status.set_hotkeys(snapshot.hotkeys);
-                    if snapshot.active && snapshot.presentation {
+                    if snapshot.active
+                        && snapshot.presentation
+                        && PRESENTATION_HOTKEY_REGISTERED.load(Ordering::SeqCst)
+                    {
                         status.show();
                     } else {
                         status.hide();
@@ -2787,9 +2861,17 @@ impl Platform for Win32Platform {
     }
 }
 
+pub(crate) const SINGLE_INSTANCE_MUTEX: &str = "Local\\TapTap_SingleInstance_Mutex";
+
 fn main() {
+    if let Some(name) = cursor::watchdog_name_from_args() {
+        cursor::run_watchdog(&name);
+        return;
+    }
+
     let _instance_mutex = unsafe {
-        let mutex = CreateMutexW(None, true, w!("Local\\TapTap_SingleInstance_Mutex"))
+        let name = wide_text(SINGLE_INSTANCE_MUTEX);
+        let mutex = CreateMutexW(None, true, PCWSTR(name.as_ptr()))
             .expect("Failed to create single-instance mutex");
 
         if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -2799,6 +2881,8 @@ fn main() {
         }
         mutex
     };
+
+    let _cursor_watchdog = cursor::spawn_watchdog();
 
     cursor::install_failsafes();
 
@@ -2895,6 +2979,16 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
 
     #[test]
+    fn a_panicking_render_worker_is_reported() {
+        let mut reported = false;
+        guard_render_thread(
+            || std::panic::resume_unwind(Box::new(())),
+            || reported = true,
+        );
+        assert!(reported);
+    }
+
+    #[test]
     fn colorref_to_rgb_reads_bgr_order() {
         assert_eq!(colorref_to_rgb(0x00804020), (0x20, 0x40, 0x80));
         assert_eq!(colorref_to_rgb(0x00FFFFFF), (255, 255, 255));
@@ -2950,6 +3044,70 @@ mod tests {
         assert_eq!(parse_percentage("0", 0, 100), Some(0));
         assert_eq!(parse_percentage("", 0, 100), None);
         assert_eq!(parse_percentage("abc%", 0, 100), None);
+    }
+
+    #[test]
+    fn settings_buttons_act_only_on_clicks() {
+        assert_eq!(
+            settings_intent(ID_CLOSE, BN_CLICKED as usize),
+            SettingsIntent::Close
+        );
+        assert_eq!(
+            settings_intent(ID_CLOSE, BN_SETFOCUS as usize),
+            SettingsIntent::Ignore
+        );
+        assert_eq!(
+            settings_intent(ID_CLOSE, BN_KILLFOCUS as usize),
+            SettingsIntent::Ignore
+        );
+        assert_eq!(
+            settings_intent(ID_RESTORE_DEFAULTS, BN_CLICKED as usize),
+            SettingsIntent::RestoreDefaults
+        );
+        assert_eq!(
+            settings_intent(ID_RESTORE_DEFAULTS, BN_SETFOCUS as usize),
+            SettingsIntent::Ignore
+        );
+        assert_eq!(
+            settings_intent(ID_RESTORE_DEFAULTS, BN_KILLFOCUS as usize),
+            SettingsIntent::Ignore
+        );
+    }
+
+    #[test]
+    fn settings_controls_route_by_notification() {
+        assert_eq!(
+            settings_intent(ID_STYLE_COMBO, CBN_DROPDOWN as usize),
+            SettingsIntent::ResizeDropdown(ID_STYLE_COMBO)
+        );
+        assert_eq!(
+            settings_intent(ID_SOUND_COMBO, CBN_SELCHANGE as usize),
+            SettingsIntent::ReadControls
+        );
+        assert_eq!(
+            settings_intent(ID_SIZE_LABEL, EN_KILLFOCUS as usize),
+            SettingsIntent::CommitEdit(ID_SIZE_LABEL)
+        );
+        assert_eq!(
+            settings_intent(ID_SIZE_LABEL, EN_CHANGE as usize),
+            SettingsIntent::Ignore
+        );
+        assert_eq!(
+            settings_intent(ID_HOTKEY_BASE, BN_CLICKED as usize),
+            SettingsIntent::StartCapture(ID_HOTKEY_BASE)
+        );
+        assert_eq!(
+            settings_intent(ID_HOTKEY_BASE, BN_KILLFOCUS as usize),
+            SettingsIntent::CancelCapture
+        );
+        assert_eq!(
+            settings_intent(ID_HOTKEY_BASE + HOTKEY_BINDINGS.len(), BN_CLICKED as usize),
+            SettingsIntent::Ignore
+        );
+        assert_eq!(
+            settings_intent(9999, BN_CLICKED as usize),
+            SettingsIntent::Ignore
+        );
     }
 
     #[test]

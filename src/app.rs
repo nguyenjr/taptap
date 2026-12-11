@@ -72,11 +72,15 @@ impl App {
                 };
                 self.command(command, platform);
             }
-            Event::MouseButton(_) => {}
+            Event::PresentationUnavailable => {
+                if self.state.snapshot().presentation {
+                    self.command(Command::TogglePresentation, platform);
+                }
+            }
             Event::SettingsLoaded(settings) => {
                 self.state.apply(Command::SettingsLoaded(settings));
-                platform.emit(Effect::StateChanged);
                 platform.emit(Effect::RegisterHotkeys(settings.hotkeys));
+                platform.emit(Effect::StateChanged);
             }
             Event::SettingsChanged(settings) => {
                 let previous = self.state.settings();
@@ -85,7 +89,6 @@ impl App {
                 if previous == updated {
                     return;
                 }
-                platform.emit(Effect::StateChanged);
                 if previous.sound != updated.sound {
                     platform.emit(Effect::PreviewClickSound(updated.sound));
                 }
@@ -93,6 +96,7 @@ impl App {
                 if previous.hotkeys != updated.hotkeys {
                     platform.emit(Effect::RegisterHotkeys(updated.hotkeys));
                 }
+                platform.emit(Effect::StateChanged);
             }
             Event::OpenSettings => platform.emit(Effect::OpenSettings),
             Event::SettingsLoadFailed(message) => {
@@ -168,9 +172,7 @@ mod tests {
     use super::App;
     use crate::hand_art::HandStyle;
     use crate::overlay_state::OverlayState;
-    use crate::platform::{
-        Effect, Event, FakePlatform, Hotkey, MenuAction, MouseButtonEvent, NotifyKind,
-    };
+    use crate::platform::{Effect, Event, FakePlatform, Hotkey, MenuAction, NotifyKind};
     use crate::settings::{HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_ALT};
     use std::sync::Arc;
 
@@ -225,8 +227,8 @@ mod tests {
         assert_eq!(
             platform.effects,
             vec![
-                Effect::StateChanged,
-                Effect::RegisterHotkeys(HotkeyMap::default())
+                Effect::RegisterHotkeys(HotkeyMap::default()),
+                Effect::StateChanged
             ]
         );
     }
@@ -356,6 +358,23 @@ mod tests {
     }
 
     #[test]
+    fn presentation_is_disabled_when_its_hotkey_is_unavailable() {
+        let mut platform = FakePlatform::new(vec![]);
+        let mut app = App::new(Arc::new(OverlayState::new()));
+        app.handle(Event::Menu(MenuAction::TogglePresentation), &mut platform);
+        assert!(app.state().presentation);
+
+        platform.effects.clear();
+        app.handle(Event::PresentationUnavailable, &mut platform);
+        assert!(!app.state().presentation);
+        assert_eq!(platform.effects, vec![Effect::StateChanged]);
+
+        platform.effects.clear();
+        app.handle(Event::PresentationUnavailable, &mut platform);
+        assert!(platform.effects.is_empty());
+    }
+
+    #[test]
     fn quit_posts_quit_and_cleans_up() {
         let (app, effects) = run(vec![Event::Menu(MenuAction::Quit), Event::Start]);
         assert!(app.is_quit());
@@ -392,16 +411,12 @@ mod tests {
 
     #[test]
     fn presentation_suppresses_clicks_only_while_active() {
-        let (app, _) = run(vec![
-            Event::Menu(MenuAction::TogglePresentation),
-            Event::MouseButton(MouseButtonEvent::LeftDown),
-        ]);
+        let (app, _) = run(vec![Event::Menu(MenuAction::TogglePresentation)]);
         assert!(app.state().suppresses_clicks());
 
         let (app, _) = run(vec![
             Event::Menu(MenuAction::TogglePresentation),
             Event::Hotkey(Hotkey::ToggleActive),
-            Event::MouseButton(MouseButtonEvent::Right),
         ]);
         assert!(!app.state().suppresses_clicks());
     }

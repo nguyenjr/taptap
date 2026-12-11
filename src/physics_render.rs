@@ -179,7 +179,8 @@ impl PokeAnimator {
         });
     }
 
-    pub fn step(&mut self, dt: f32, user_scale: f32) {
+    /// Advances the animation by `dt` seconds and returns true while anything is moving.
+    pub fn step(&mut self, dt: f32, user_scale: f32) -> bool {
         self.combo_heat *= (-dt * 1.6).exp();
         if self.combo_heat < 0.05 {
             self.combo_heat = 0.0;
@@ -196,6 +197,12 @@ impl PokeAnimator {
             b.age += dt;
         }
         self.bursts.retain(|b| b.age < b.max_age);
+
+        self.combo_heat > 0.0
+            || !self.bursts.is_empty()
+            || !self.poke_spring.is_settled()
+            || !self.tilt_spring.is_settled()
+            || !self.scale_spring.is_settled()
     }
 
     fn draw_impact_bursts(&mut self, effect_scale: f32) {
@@ -383,12 +390,23 @@ impl PokeAnimator {
 
 #[cfg(test)]
 mod tests {
-    use super::{CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y};
+    use super::{hand_svg, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y};
+    use crate::hand_art::{HandStyle, HAND_STYLES};
+    use resvg::usvg::{Options, Tree};
 
     #[test]
     fn hotspot_and_canvas_are_unchanged() {
         assert_eq!(CANVAS_SIZE, 512);
         assert_eq!(HOTSPOT_X, 180);
         assert_eq!(HOTSPOT_Y, 150);
+    }
+
+    #[test]
+    fn every_hand_style_has_a_valid_svg() {
+        for index in 0..HAND_STYLES.len() {
+            let svg = hand_svg(HandStyle::from_index(index as u8));
+            Tree::from_str(&svg, &Options::default())
+                .unwrap_or_else(|error| panic!("hand style {index} has invalid SVG: {error}"));
+        }
     }
 }
