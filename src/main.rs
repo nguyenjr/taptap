@@ -785,6 +785,7 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
                 let _ = PostMessageW(HWND(ctx.hwnd_raw as *mut _), WM_APP, WPARAM(0), LPARAM(0));
             }
             if ctx.state.suppresses_clicks()
+                && PRESENTATION_HOTKEY_REGISTERED.load(Ordering::SeqCst)
                 && !click_allowed_in_presentation(hook_struct.pt.x, hook_struct.pt.y)
             {
                 return LRESULT(1);
@@ -1138,6 +1139,7 @@ impl Drop for StatusWindow {
 }
 
 static HOTKEY_CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PRESENTATION_HOTKEY_REGISTERED: AtomicBool = AtomicBool::new(true);
 static SETTINGS_DIALOG_HWND: AtomicIsize = AtomicIsize::new(0);
 static TRAY_RECT: Mutex<RECT> = Mutex::new(RECT {
     left: 0,
@@ -2328,7 +2330,11 @@ fn register_hotkeys(map: HotkeyMap) -> Vec<String> {
             let _ = UnregisterHotKey(None, id);
             let spec = map.spec(binding.hotkey);
             let mods = HOT_KEY_MODIFIERS(spec.mods.bits() | MOD_NOREPEAT.0);
-            if RegisterHotKey(None, id, mods, spec.vk).is_err() {
+            let registered = RegisterHotKey(None, id, mods, spec.vk).is_ok();
+            if binding.hotkey == Hotkey::TogglePresentation {
+                PRESENTATION_HOTKEY_REGISTERED.store(registered, Ordering::SeqCst);
+            }
+            if !registered {
                 failures.push(format!(
                     "Could not register the shortcut: {}.",
                     binding.display_label(map)
@@ -2430,14 +2436,16 @@ impl Win32Platform {
 
         if msg.message == WM_COMMAND && msg.hwnd == dialog.hwnd {
             let id = msg.wParam.0 & 0xFFFF;
+            let notification = (msg.wParam.0 >> 16) & 0xFFFF;
             match id {
-                ID_CLOSE => {
+                ID_CLOSE if notification == BN_CLICKED as usize => {
                     dialog.close();
                     return SettingsMessage::Handled;
                 }
-                ID_RESTORE_DEFAULTS => return SettingsMessage::Event(dialog.restore_defaults()),
+                ID_RESTORE_DEFAULTS if notification == BN_CLICKED as usize => {
+                    return SettingsMessage::Event(dialog.restore_defaults())
+                }
                 ID_STYLE_COMBO | ID_SOUND_COMBO => {
-                    let notification = (msg.wParam.0 >> 16) & 0xFFFF;
                     if notification == CBN_DROPDOWN as usize {
                         let combo = if id == ID_STYLE_COMBO {
                             dialog.style_combo
@@ -2465,7 +2473,6 @@ impl Win32Platform {
                     return SettingsMessage::Handled;
                 }
                 id if dialog.hotkey_control(id).is_some() => {
-                    let notification = (msg.wParam.0 >> 16) & 0xFFFF;
                     if notification == BN_CLICKED as usize {
                         dialog.start_capture(id);
                     } else if notification == BN_KILLFOCUS as usize && dialog.capturing.is_some() {
@@ -2717,7 +2724,10 @@ impl Platform for Win32Platform {
                 }
                 if let Some(status) = &mut self.status {
                     status.set_hotkeys(snapshot.hotkeys);
-                    if snapshot.active && snapshot.presentation {
+                    if snapshot.active
+                        && snapshot.presentation
+                        && PRESENTATION_HOTKEY_REGISTERED.load(Ordering::SeqCst)
+                    {
                         status.show();
                     } else {
                         status.hide();
