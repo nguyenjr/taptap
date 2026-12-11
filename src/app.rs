@@ -72,10 +72,15 @@ impl App {
                 };
                 self.command(command, platform);
             }
+            Event::PresentationUnavailable => {
+                if self.state.snapshot().presentation {
+                    self.command(Command::TogglePresentation, platform);
+                }
+            }
             Event::SettingsLoaded(settings) => {
                 self.state.apply(Command::SettingsLoaded(settings));
-                platform.emit(Effect::StateChanged);
                 platform.emit(Effect::RegisterHotkeys(settings.hotkeys));
+                platform.emit(Effect::StateChanged);
             }
             Event::SettingsChanged(settings) => {
                 let previous = self.state.settings();
@@ -84,7 +89,6 @@ impl App {
                 if previous == updated {
                     return;
                 }
-                platform.emit(Effect::StateChanged);
                 if previous.sound != updated.sound {
                     platform.emit(Effect::PreviewClickSound(updated.sound));
                 }
@@ -92,6 +96,7 @@ impl App {
                 if previous.hotkeys != updated.hotkeys {
                     platform.emit(Effect::RegisterHotkeys(updated.hotkeys));
                 }
+                platform.emit(Effect::StateChanged);
             }
             Event::OpenSettings => platform.emit(Effect::OpenSettings),
             Event::SettingsLoadFailed(message) => {
@@ -222,8 +227,8 @@ mod tests {
         assert_eq!(
             platform.effects,
             vec![
-                Effect::StateChanged,
-                Effect::RegisterHotkeys(HotkeyMap::default())
+                Effect::RegisterHotkeys(HotkeyMap::default()),
+                Effect::StateChanged
             ]
         );
     }
@@ -350,6 +355,23 @@ mod tests {
         assert!(app.state().presentation);
         app.handle(Event::Menu(MenuAction::TogglePresentation), &mut platform);
         assert!(!app.state().presentation);
+    }
+
+    #[test]
+    fn presentation_is_disabled_when_its_hotkey_is_unavailable() {
+        let mut platform = FakePlatform::new(vec![]);
+        let mut app = App::new(Arc::new(OverlayState::new()));
+        app.handle(Event::Menu(MenuAction::TogglePresentation), &mut platform);
+        assert!(app.state().presentation);
+
+        platform.effects.clear();
+        app.handle(Event::PresentationUnavailable, &mut platform);
+        assert!(!app.state().presentation);
+        assert_eq!(platform.effects, vec![Effect::StateChanged]);
+
+        platform.effects.clear();
+        app.handle(Event::PresentationUnavailable, &mut platform);
+        assert!(platform.effects.is_empty());
     }
 
     #[test]

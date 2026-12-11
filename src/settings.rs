@@ -326,34 +326,43 @@ fn resolve_hotkeys(requests: &[(Hotkey, HotkeySpec)]) -> HotkeyMap {
             result.replace(hotkey, sentinel);
         }
     }
+    let mut assigned = Vec::new();
     for hotkey in HOTKEYS {
         if let Some(spec) = wanted[hotkey.index()] {
             if result.specs.contains(&spec) {
                 wanted[hotkey.index()] = None;
             } else {
                 result.replace(hotkey, spec);
+                assigned.push(hotkey);
             }
         }
     }
     for hotkey in HOTKEYS {
-        if wanted[hotkey.index()].is_none() && result.spec(hotkey).vk == 0 {
+        if result.spec(hotkey).vk == 0 {
             result.replace(hotkey, defaults.spec(hotkey));
         }
     }
 
-    // A contradictory file (a default taken by another action) is not worth guessing at.
-    if has_duplicate_specs(result) {
-        HotkeyMap::default()
-    } else {
-        result
+    // Keep the remaps that still work when a file asks for a default already taken.
+    while let Some((first, second)) = find_duplicate_specs(result) {
+        let Some(dropped) = [first, second]
+            .into_iter()
+            .find(|hotkey| assigned.contains(hotkey))
+        else {
+            break;
+        };
+        result.replace(dropped, defaults.spec(dropped));
+        assigned.retain(|hotkey| *hotkey != dropped);
     }
+    result
 }
 
-fn has_duplicate_specs(map: HotkeyMap) -> bool {
-    HOTKEYS.iter().enumerate().any(|(index, hotkey)| {
+fn find_duplicate_specs(map: HotkeyMap) -> Option<(Hotkey, Hotkey)> {
+    HOTKEYS.iter().enumerate().find_map(|(index, hotkey)| {
         HOTKEYS[index + 1..]
             .iter()
-            .any(|other| map.spec(*hotkey) == map.spec(*other))
+            .find(|other| map.spec(*hotkey) == map.spec(**other))
+            .map(|other| (*hotkey, *other))
     })
 }
 
@@ -616,6 +625,32 @@ mod tests {
         assert_eq!(
             hotkeys.spec(Hotkey::Quit),
             defaults.spec(Hotkey::ToggleActive)
+        );
+    }
+
+    #[test]
+    fn a_contradictory_file_keeps_the_remaps_that_still_work() {
+        let dir = TempDir::new();
+        let file = dir.file();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(
+            &file,
+            "hotkey_toggle_active=6:81\nhotkey_scale_up=6:80\nhotkey_scale_down=3:90\n",
+        )
+        .unwrap();
+        let hotkeys = Settings::load_from(&file).unwrap().hotkeys;
+        let defaults = HotkeyMap::default();
+        assert_eq!(
+            hotkeys.spec(Hotkey::ToggleActive),
+            defaults.spec(Hotkey::ToggleActive)
+        );
+        assert_eq!(
+            hotkeys.spec(Hotkey::ScaleUp),
+            defaults.spec(Hotkey::ScaleUp)
+        );
+        assert_eq!(
+            hotkeys.spec(Hotkey::ScaleDown),
+            HotkeySpec::new(MOD_CONTROL | MOD_ALT, 0x5A)
         );
     }
 

@@ -170,17 +170,31 @@ pub fn run_watchdog(name: &str) {
             ) {
                 let _ = WaitForSingleObject(mutex, INFINITE);
                 let _ = CloseHandle(mutex);
-                if !another_instance_is_running() {
-                    restore_system_cursors_now();
-                }
+                restore_cursors_unless_replaced();
                 return;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    if !another_instance_is_running() {
+    restore_cursors_unless_replaced();
+}
+
+/// The dead instance may still be closing its handles, so give it a moment
+/// before concluding that a new instance owns the cursors.
+fn restore_cursors_unless_replaced() {
+    if clear_of_instances(another_instance_is_running, 20, Duration::from_millis(50)) {
         restore_system_cursors_now();
     }
+}
+
+fn clear_of_instances(mut running: impl FnMut() -> bool, attempts: u32, delay: Duration) -> bool {
+    for _ in 0..attempts {
+        if !running() {
+            return true;
+        }
+        std::thread::sleep(delay);
+    }
+    false
 }
 
 fn another_instance_is_running() -> bool {
@@ -225,5 +239,25 @@ mod tests {
             parse_watchdog_name(args(&["taptap.exe", "--restore-cursors"])),
             None
         );
+    }
+
+    #[test]
+    fn a_dying_instance_gets_a_retry_before_restoring() {
+        let mut checks = 0;
+        let cleared = super::clear_of_instances(
+            || {
+                checks += 1;
+                checks < 3
+            },
+            5,
+            std::time::Duration::ZERO,
+        );
+        assert!(cleared);
+        assert_eq!(checks, 3);
+        assert!(!super::clear_of_instances(
+            || true,
+            3,
+            std::time::Duration::ZERO
+        ));
     }
 }

@@ -45,7 +45,7 @@ use windows::Win32::Graphics::Gdi::{
     BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, COLOR_BTNTEXT,
     COLOR_WINDOW, COLOR_WINDOWTEXT, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY,
     DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, HBITMAP, HBRUSH,
-    HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    HDC, HFONT, HGDIOBJ, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, TEXTMETRICW,
     TRANSPARENT,
 };
@@ -774,11 +774,15 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
 }
 
 fn query_monitor_dpi_scale(x: i32, y: i32) -> f32 {
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    monitor_dpi_scale(monitor)
+}
+
+fn monitor_dpi_scale(monitor: HMONITOR) -> f32 {
     unsafe {
-        let hmon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
         let mut dpi_x = 96u32;
         let mut dpi_y = 96u32;
-        if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok() {
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok() {
             (dpi_x as f32 / 96.0).clamp(1.0, 2.25)
         } else {
             1.0
@@ -1172,6 +1176,47 @@ enum SettingsMessage {
     Ignored,
     Handled,
     Event(Event),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsIntent {
+    Close,
+    RestoreDefaults,
+    ResizeDropdown(usize),
+    ReadControls,
+    CommitEdit(usize),
+    StartCapture(usize),
+    CancelCapture,
+    Ignore,
+}
+
+fn hotkey_index(id: usize) -> Option<usize> {
+    id.checked_sub(ID_HOTKEY_BASE)
+        .filter(|index| *index < HOTKEY_BINDINGS.len())
+}
+
+fn settings_intent(id: usize, notification: usize) -> SettingsIntent {
+    match id {
+        ID_CLOSE if notification == BN_CLICKED as usize => SettingsIntent::Close,
+        ID_RESTORE_DEFAULTS if notification == BN_CLICKED as usize => {
+            SettingsIntent::RestoreDefaults
+        }
+        ID_STYLE_COMBO | ID_SOUND_COMBO if notification == CBN_DROPDOWN as usize => {
+            SettingsIntent::ResizeDropdown(id)
+        }
+        ID_STYLE_COMBO | ID_SOUND_COMBO => SettingsIntent::ReadControls,
+        ID_SIZE_LABEL | ID_VOLUME_LABEL if notification == EN_KILLFOCUS as usize => {
+            SettingsIntent::CommitEdit(id)
+        }
+        ID_SIZE_LABEL | ID_VOLUME_LABEL => SettingsIntent::Ignore,
+        _ if hotkey_index(id).is_some() && notification == BN_CLICKED as usize => {
+            SettingsIntent::StartCapture(id)
+        }
+        _ if hotkey_index(id).is_some() && notification == BN_KILLFOCUS as usize => {
+            SettingsIntent::CancelCapture
+        }
+        _ => SettingsIntent::Ignore,
+    }
 }
 
 struct SettingsThemeState {
@@ -1574,7 +1619,7 @@ impl SettingsDialog {
     }
 
     fn hotkey_control(&self, id: usize) -> Option<(Hotkey, HWND)> {
-        let index = id.checked_sub(ID_HOTKEY_BASE)?;
+        let index = hotkey_index(id)?;
         Some((
             HOTKEY_BINDINGS.get(index)?.hotkey,
             self.hotkey_items.get(index)?.1,
@@ -1933,24 +1978,31 @@ impl Drop for SettingsDialog {
     }
 }
 
+fn guard_render_thread(work: impl FnOnce(), on_failure: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+        on_failure();
+    }
+}
+
 fn spawn_render_thread(
     hwnd_raw: isize,
     rx: Receiver<InputEvent>,
     error_tx: Sender<String>,
     ctx: Arc<HookContext>,
 ) -> JoinHandle<()> {
+    const RENDER_FAILED_MESSAGE: &str = "The hand renderer stopped unexpectedly.";
     std::thread::spawn(move || {
         let hwnd = HWND(hwnd_raw as *mut _);
         let panic_tx = error_tx.clone();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_render_thread(hwnd, rx, error_tx, ctx);
-        }));
-        if result.is_err() {
-            let _ = panic_tx.send("The hand renderer stopped unexpectedly.".to_string());
-            unsafe {
-                let _ = PostMessageW(hwnd, WM_APP, WPARAM(0), LPARAM(0));
-            }
-        }
+        guard_render_thread(
+            || run_render_thread(hwnd, rx, error_tx, ctx),
+            || {
+                let _ = panic_tx.send(RENDER_FAILED_MESSAGE.to_string());
+                unsafe {
+                    let _ = PostMessageW(hwnd, WM_APP, WPARAM(0), LPARAM(0));
+                }
+            },
+        );
     })
 }
 
@@ -2037,6 +2089,7 @@ fn run_render_thread(
         let mut last_position = (i32::MIN, i32::MIN);
         let mut last_hand = HandStyle::default();
         let mut last_scale = u32::MAX;
+        let mut last_dpi: Option<(HMONITOR, f32)> = None;
 
         while ctx.running.load(Ordering::Relaxed) {
             let now = Instant::now();
@@ -2102,7 +2155,17 @@ fn run_render_thread(
             last_hand = snapshot.hand_style;
             last_scale = snapshot.scale_pct;
 
-            let dpi_scale = query_monitor_dpi_scale(mx, my);
+            let dpi_scale = {
+                let monitor = MonitorFromPoint(POINT { x: mx, y: my }, MONITOR_DEFAULTTONEAREST);
+                match last_dpi {
+                    Some((cached, scale)) if cached == monitor => scale,
+                    _ => {
+                        let scale = monitor_dpi_scale(monitor);
+                        last_dpi = Some((monitor, scale));
+                        scale
+                    }
+                }
+            };
             let pixels = animator.render_bgra(dpi_scale, user_scale, snapshot.hand_style);
 
             std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits_ptr as *mut u8, pixels.len());
@@ -2440,50 +2503,48 @@ impl Win32Platform {
         if msg.message == WM_COMMAND && msg.hwnd == dialog.hwnd {
             let id = msg.wParam.0 & 0xFFFF;
             let notification = (msg.wParam.0 >> 16) & 0xFFFF;
-            match id {
-                ID_CLOSE if notification == BN_CLICKED as usize => {
+            match settings_intent(id, notification) {
+                SettingsIntent::Close => {
                     dialog.close();
                     return SettingsMessage::Handled;
                 }
-                ID_RESTORE_DEFAULTS if notification == BN_CLICKED as usize => {
+                SettingsIntent::RestoreDefaults => {
                     return SettingsMessage::Event(dialog.restore_defaults())
                 }
-                ID_STYLE_COMBO | ID_SOUND_COMBO => {
-                    if notification == CBN_DROPDOWN as usize {
-                        let combo = if id == ID_STYLE_COMBO {
-                            dialog.style_combo
-                        } else {
-                            dialog.sound_combo
-                        };
-                        resize_combo_dropdown(combo);
-                        return SettingsMessage::Handled;
-                    }
-                    return SettingsMessage::Event(dialog.read_controls());
-                }
-                ID_SIZE_LABEL | ID_VOLUME_LABEL => {
-                    let notification = (msg.wParam.0 >> 16) & 0xFFFF;
-                    if notification == EN_KILLFOCUS as usize {
-                        let target = if id == ID_SIZE_LABEL {
-                            dialog.size_label
-                        } else {
-                            dialog.volume_label
-                        };
-                        return match dialog.commit_percentage_edit(target) {
-                            Some(event) => SettingsMessage::Event(event),
-                            None => SettingsMessage::Handled,
-                        };
-                    }
+                SettingsIntent::ResizeDropdown(id) => {
+                    let combo = if id == ID_STYLE_COMBO {
+                        dialog.style_combo
+                    } else {
+                        dialog.sound_combo
+                    };
+                    resize_combo_dropdown(combo);
                     return SettingsMessage::Handled;
                 }
-                id if dialog.hotkey_control(id).is_some() => {
-                    if notification == BN_CLICKED as usize {
-                        dialog.start_capture(id);
-                    } else if notification == BN_KILLFOCUS as usize && dialog.capturing.is_some() {
+                SettingsIntent::ReadControls => {
+                    return SettingsMessage::Event(dialog.read_controls())
+                }
+                SettingsIntent::CommitEdit(id) => {
+                    let target = if id == ID_SIZE_LABEL {
+                        dialog.size_label
+                    } else {
+                        dialog.volume_label
+                    };
+                    return match dialog.commit_percentage_edit(target) {
+                        Some(event) => SettingsMessage::Event(event),
+                        None => SettingsMessage::Handled,
+                    };
+                }
+                SettingsIntent::StartCapture(id) => {
+                    dialog.start_capture(id);
+                    return SettingsMessage::Handled;
+                }
+                SettingsIntent::CancelCapture => {
+                    if dialog.capturing.is_some() {
                         dialog.cancel_capture();
                     }
                     return SettingsMessage::Handled;
                 }
-                _ => {}
+                SettingsIntent::Ignore => {}
             }
         }
 
@@ -2710,6 +2771,9 @@ impl Platform for Win32Platform {
             Effect::RestoreSystemCursors => cursor::restore_system_cursors(),
             Effect::StateChanged => {
                 let snapshot = self.state.snapshot();
+                if snapshot.presentation && !PRESENTATION_HOTKEY_REGISTERED.load(Ordering::SeqCst) {
+                    self.pending.push_back(Event::PresentationUnavailable);
+                }
                 self.controls.sync_all(snapshot);
                 unsafe {
                     if snapshot.active {
@@ -2915,6 +2979,16 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
 
     #[test]
+    fn a_panicking_render_worker_is_reported() {
+        let mut reported = false;
+        guard_render_thread(
+            || std::panic::resume_unwind(Box::new(())),
+            || reported = true,
+        );
+        assert!(reported);
+    }
+
+    #[test]
     fn colorref_to_rgb_reads_bgr_order() {
         assert_eq!(colorref_to_rgb(0x00804020), (0x20, 0x40, 0x80));
         assert_eq!(colorref_to_rgb(0x00FFFFFF), (255, 255, 255));
@@ -2970,6 +3044,70 @@ mod tests {
         assert_eq!(parse_percentage("0", 0, 100), Some(0));
         assert_eq!(parse_percentage("", 0, 100), None);
         assert_eq!(parse_percentage("abc%", 0, 100), None);
+    }
+
+    #[test]
+    fn settings_buttons_act_only_on_clicks() {
+        assert_eq!(
+            settings_intent(ID_CLOSE, BN_CLICKED as usize),
+            SettingsIntent::Close
+        );
+        assert_eq!(
+            settings_intent(ID_CLOSE, BN_SETFOCUS as usize),
+            SettingsIntent::Ignore
+        );
+        assert_eq!(
+            settings_intent(ID_CLOSE, BN_KILLFOCUS as usize),
+            SettingsIntent::Ignore
+        );
+        assert_eq!(
+            settings_intent(ID_RESTORE_DEFAULTS, BN_CLICKED as usize),
+            SettingsIntent::RestoreDefaults
+        );
+        assert_eq!(
+            settings_intent(ID_RESTORE_DEFAULTS, BN_SETFOCUS as usize),
+            SettingsIntent::Ignore
+        );
+        assert_eq!(
+            settings_intent(ID_RESTORE_DEFAULTS, BN_KILLFOCUS as usize),
+            SettingsIntent::Ignore
+        );
+    }
+
+    #[test]
+    fn settings_controls_route_by_notification() {
+        assert_eq!(
+            settings_intent(ID_STYLE_COMBO, CBN_DROPDOWN as usize),
+            SettingsIntent::ResizeDropdown(ID_STYLE_COMBO)
+        );
+        assert_eq!(
+            settings_intent(ID_SOUND_COMBO, CBN_SELCHANGE as usize),
+            SettingsIntent::ReadControls
+        );
+        assert_eq!(
+            settings_intent(ID_SIZE_LABEL, EN_KILLFOCUS as usize),
+            SettingsIntent::CommitEdit(ID_SIZE_LABEL)
+        );
+        assert_eq!(
+            settings_intent(ID_SIZE_LABEL, EN_CHANGE as usize),
+            SettingsIntent::Ignore
+        );
+        assert_eq!(
+            settings_intent(ID_HOTKEY_BASE, BN_CLICKED as usize),
+            SettingsIntent::StartCapture(ID_HOTKEY_BASE)
+        );
+        assert_eq!(
+            settings_intent(ID_HOTKEY_BASE, BN_KILLFOCUS as usize),
+            SettingsIntent::CancelCapture
+        );
+        assert_eq!(
+            settings_intent(ID_HOTKEY_BASE + HOTKEY_BINDINGS.len(), BN_CLICKED as usize),
+            SettingsIntent::Ignore
+        );
+        assert_eq!(
+            settings_intent(9999, BN_CLICKED as usize),
+            SettingsIntent::Ignore
+        );
     }
 
     #[test]

@@ -54,6 +54,7 @@ pub enum Event {
     Start,
     Hotkey(Hotkey),
     Menu(MenuAction),
+    PresentationUnavailable,
     RenderFailed(String),
     StartupFailed(Vec<String>),
     MessageLoopFailed,
