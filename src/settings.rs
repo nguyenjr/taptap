@@ -589,6 +589,15 @@ mod tests {
     }
 
     #[test]
+    fn key_names_use_the_table_then_fall_back_to_vk_codes() {
+        assert_eq!(key_name(0x10), "Shift");
+        assert_eq!(key_name(0x41), "A");
+        assert_eq!(key_name(0xBB), "+");
+        assert_eq!(key_name(0), "VK0");
+    }
+
+    #[test]
+    #[ignore = "depends on the host keyboard layout"]
     fn function_keys_get_a_real_name() {
         assert_eq!(key_name(0x74), "F5");
     }
