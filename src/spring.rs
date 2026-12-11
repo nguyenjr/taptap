@@ -39,6 +39,10 @@ impl Spring {
         self.vel = (self.vel + force * dt) * (-self.damping * dt).exp();
         self.val += self.vel * dt;
     }
+
+    pub(crate) fn is_settled(&self) -> bool {
+        (self.target - self.val).abs() < 0.002 && self.vel.abs() < 0.05
+    }
 }
 
 #[cfg(test)]

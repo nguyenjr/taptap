@@ -44,13 +44,6 @@ pub enum MenuAction {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MouseButtonEvent {
-    LeftDown,
-    LeftUp,
-    Right,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotifyKind {
     Failure,
     Info,
@@ -61,7 +54,6 @@ pub enum Event {
     Start,
     Hotkey(Hotkey),
     Menu(MenuAction),
-    MouseButton(MouseButtonEvent),
     RenderFailed(String),
     StartupFailed(Vec<String>),
     MessageLoopFailed,

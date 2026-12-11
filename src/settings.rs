@@ -3,6 +3,9 @@ use crate::platform::{Hotkey, HOTKEYS};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyNameTextW, MapVirtualKeyW, MAPVK_VK_TO_VSC,
+};
 
 pub const MOD_ALT: u32 = 1;
 pub const MOD_CONTROL: u32 = 2;
@@ -129,7 +132,32 @@ fn key_name(vk: u32) -> String {
         0xBC => ",".to_string(),
         0xBD => "-".to_string(),
         0xBE => ".".to_string(),
-        _ => format!("VK{vk}"),
+        _ => os_key_name(vk).unwrap_or_else(|| format!("VK{vk}")),
+    }
+}
+
+fn os_key_name(vk: u32) -> Option<String> {
+    // Keys in the extended block need the extended flag to get their real name.
+    const EXTENDED: &[u32] = &[
+        0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, // Page Up..Down, Home..Right
+        0x2C, 0x2D, 0x2E, // Print Screen, Insert, Delete
+        0x5B, 0x5C, 0x5D, // Left Win, Right Win, Menu
+        0x6F, // Numpad divide
+        0x90, // Num Lock
+        0xA3, 0xA5, // Right Ctrl, Right Alt
+    ];
+    unsafe {
+        let scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+        if scan == 0 {
+            return None;
+        }
+        let mut lparam = (scan << 16) as i32;
+        if EXTENDED.contains(&vk) {
+            lparam |= 1 << 24;
+        }
+        let mut buffer = [0u16; 64];
+        let length = GetKeyNameTextW(lparam, &mut buffer);
+        (length > 0).then(|| String::from_utf16_lossy(&buffer[..length as usize]))
     }
 }
 
@@ -260,21 +288,73 @@ fn format_volume(settings: &Settings) -> String {
     settings.volume.to_string()
 }
 
-fn parse_hotkey(value: &str, map: &mut HotkeyMap, hotkey: Hotkey) {
-    let Some((mods, vk)) = value.trim().split_once(':') else {
-        return;
-    };
-    let (Ok(mods), Ok(vk)) = (mods.trim().parse::<u32>(), vk.trim().parse::<u32>()) else {
-        return;
-    };
+fn parse_hotkey(value: &str) -> Option<HotkeySpec> {
+    let (mods, vk) = value.trim().split_once(':')?;
+    let mods = mods.trim().parse::<u32>().ok()?;
+    let vk = vk.trim().parse::<u32>().ok()?;
     if vk == 0 || vk > 255 || is_reserved_key(vk) {
-        return;
+        return None;
     }
-    let spec = HotkeySpec::new(mods, vk);
-    if map.conflicts(hotkey, spec).is_some() {
-        return;
+    Some(HotkeySpec::new(mods, vk))
+}
+
+fn resolve_hotkeys(requests: &[(Hotkey, HotkeySpec)]) -> HotkeyMap {
+    let defaults = HotkeyMap::default();
+    let mut wanted: [Option<HotkeySpec>; HOTKEYS.len()] = [None; HOTKEYS.len()];
+    for &(hotkey, spec) in requests {
+        wanted[hotkey.index()] = Some(spec);
     }
-    map.replace(hotkey, spec);
+    // A combination requested by more than one action is ambiguous: drop it.
+    for hotkey in HOTKEYS {
+        if let Some(spec) = wanted[hotkey.index()] {
+            if HOTKEYS
+                .iter()
+                .filter(|other| wanted[other.index()] == Some(spec))
+                .count()
+                > 1
+            {
+                wanted[hotkey.index()] = None;
+            }
+        }
+    }
+
+    // Free every requested slot first, so a swap or a chain of remaps can apply.
+    let sentinel = HotkeySpec::new(0, 0);
+    let mut result = defaults;
+    for hotkey in HOTKEYS {
+        if wanted[hotkey.index()].is_some() {
+            result.replace(hotkey, sentinel);
+        }
+    }
+    for hotkey in HOTKEYS {
+        if let Some(spec) = wanted[hotkey.index()] {
+            if result.specs.contains(&spec) {
+                wanted[hotkey.index()] = None;
+            } else {
+                result.replace(hotkey, spec);
+            }
+        }
+    }
+    for hotkey in HOTKEYS {
+        if wanted[hotkey.index()].is_none() && result.spec(hotkey).vk == 0 {
+            result.replace(hotkey, defaults.spec(hotkey));
+        }
+    }
+
+    // A contradictory file (a default taken by another action) is not worth guessing at.
+    if has_duplicate_specs(result) {
+        HotkeyMap::default()
+    } else {
+        result
+    }
+}
+
+fn has_duplicate_specs(map: HotkeyMap) -> bool {
+    HOTKEYS.iter().enumerate().any(|(index, hotkey)| {
+        HOTKEYS[index + 1..]
+            .iter()
+            .any(|other| map.spec(*hotkey) == map.spec(*other))
+    })
 }
 
 fn format_hotkey_field(settings: &Settings, hotkey: Hotkey) -> String {
@@ -282,15 +362,13 @@ fn format_hotkey_field(settings: &Settings, hotkey: Hotkey) -> String {
     format!("{}:{}", spec.mods.bits(), spec.vk)
 }
 
-macro_rules! hotkey_field {
-    ($key:literal, $hotkey:expr) => {
-        Field {
-            key: $key,
-            parse: |value, settings| parse_hotkey(value, &mut settings.hotkeys, $hotkey),
-            format: |settings| format_hotkey_field(settings, $hotkey),
-        }
-    };
-}
+const HOTKEY_FIELDS: &[(&str, Hotkey)] = &[
+    ("hotkey_toggle_active", Hotkey::ToggleActive),
+    ("hotkey_toggle_presentation", Hotkey::TogglePresentation),
+    ("hotkey_scale_up", Hotkey::ScaleUp),
+    ("hotkey_scale_down", Hotkey::ScaleDown),
+    ("hotkey_quit", Hotkey::Quit),
+];
 
 const FIELDS: &[Field] = &[
     Field {
@@ -313,11 +391,6 @@ const FIELDS: &[Field] = &[
         parse: parse_volume,
         format: format_volume,
     },
-    hotkey_field!("hotkey_toggle_active", Hotkey::ToggleActive),
-    hotkey_field!("hotkey_toggle_presentation", Hotkey::TogglePresentation),
-    hotkey_field!("hotkey_scale_up", Hotkey::ScaleUp),
-    hotkey_field!("hotkey_scale_down", Hotkey::ScaleDown),
-    hotkey_field!("hotkey_quit", Hotkey::Quit),
 ];
 
 impl Settings {
@@ -378,6 +451,7 @@ impl Settings {
 
     fn parse(text: &str) -> Self {
         let mut settings = Self::default();
+        let mut hotkey_requests = Vec::new();
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() {
@@ -389,8 +463,14 @@ impl Settings {
             let key = key.trim();
             if let Some(field) = FIELDS.iter().find(|field| field.key == key) {
                 (field.parse)(value, &mut settings);
+            } else if let Some((_, hotkey)) = HOTKEY_FIELDS.iter().find(|(field, _)| *field == key)
+            {
+                if let Some(spec) = parse_hotkey(value) {
+                    hotkey_requests.push((*hotkey, spec));
+                }
             }
         }
+        settings.hotkeys = resolve_hotkeys(&hotkey_requests);
         settings
     }
 
@@ -402,6 +482,12 @@ impl Settings {
             text.push_str(&(field.format)(self));
             text.push('\n');
         }
+        for (key, hotkey) in HOTKEY_FIELDS {
+            text.push_str(key);
+            text.push('=');
+            text.push_str(&format_hotkey_field(self, *hotkey));
+            text.push('\n');
+        }
         text
     }
 }
@@ -409,8 +495,8 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_hotkey_spec, is_reserved_key, HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_ALT,
-        MOD_CONTROL, MOD_SHIFT, MOD_WIN,
+        format_hotkey_spec, is_reserved_key, key_name, HotkeyMap, HotkeySpec, Settings,
+        SoundPreset, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN,
     };
     use crate::hand_art::HandStyle;
     use crate::platform::Hotkey;
@@ -490,6 +576,46 @@ mod tests {
         assert_eq!(
             Settings::load_from(&file).unwrap().hotkeys,
             HotkeyMap::default()
+        );
+    }
+
+    #[test]
+    fn function_keys_get_a_real_name() {
+        assert_eq!(key_name(0x74), "F5");
+    }
+
+    #[test]
+    fn hotkey_remaps_apply_regardless_of_file_order() {
+        let dir = TempDir::new();
+        let file = dir.file();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "hotkey_scale_up=6:81\nhotkey_quit=3:81\n").unwrap();
+        let hotkeys = Settings::load_from(&file).unwrap().hotkeys;
+        assert_eq!(
+            hotkeys.spec(Hotkey::ScaleUp),
+            HotkeySpec::new(MOD_CONTROL | MOD_SHIFT, 0x51)
+        );
+        assert_eq!(
+            hotkeys.spec(Hotkey::Quit),
+            HotkeySpec::new(MOD_CONTROL | MOD_ALT, 0x51)
+        );
+    }
+
+    #[test]
+    fn swapped_hotkeys_load_as_written() {
+        let dir = TempDir::new();
+        let file = dir.file();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "hotkey_toggle_active=6:81\nhotkey_quit=6:80\n").unwrap();
+        let hotkeys = Settings::load_from(&file).unwrap().hotkeys;
+        let defaults = HotkeyMap::default();
+        assert_eq!(
+            hotkeys.spec(Hotkey::ToggleActive),
+            defaults.spec(Hotkey::Quit)
+        );
+        assert_eq!(
+            hotkeys.spec(Hotkey::Quit),
+            defaults.spec(Hotkey::ToggleActive)
         );
     }
 

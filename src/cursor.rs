@@ -1,6 +1,13 @@
+use std::os::windows::process::CommandExt;
 use std::sync::Mutex;
-use windows::Win32::Foundation::BOOL;
+use std::time::Duration;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE};
 use windows::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_CLOSE_EVENT, CTRL_C_EVENT};
+use windows::Win32::System::Threading::{
+    CreateMutexW, OpenMutexW, WaitForSingleObject, CREATE_NO_WINDOW, INFINITE,
+    SYNCHRONIZATION_SYNCHRONIZE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CopyIcon, CreateCursor, DestroyCursor, SetSystemCursor, SystemParametersInfoW, HCURSOR, HICON,
     OCR_APPSTARTING, OCR_CROSS, OCR_HAND, OCR_HELP, OCR_IBEAM, OCR_NO, OCR_NORMAL, OCR_SIZEALL,
@@ -9,6 +16,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 static CURSOR_HIDDEN: Mutex<bool> = Mutex::new(false);
+
+const WATCHDOG_FLAG: &str = "--restore-cursors";
 
 const CURSOR_IDS: [SYSTEM_CURSOR_ID; 13] = [
     OCR_NORMAL,
@@ -88,8 +97,133 @@ pub fn restore_system_cursors() {
     if !*hidden {
         return;
     }
+    restore_system_cursors_now();
+    *hidden = false;
+}
+
+fn restore_system_cursors_now() {
     unsafe {
         let _ = SystemParametersInfoW(SPI_SETCURSORS, 0, None, SPIF_SENDCHANGE);
     }
-    *hidden = false;
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Keeps the hidden watchdog process attached for as long as this process runs.
+pub struct CursorWatchdog(HANDLE);
+
+impl Drop for CursorWatchdog {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Starts a hidden copy of this executable that restores the System Cursors when
+/// this process dies without running its cleanup (for example from Task Manager).
+pub fn spawn_watchdog() -> Option<CursorWatchdog> {
+    let executable = std::env::current_exe().ok()?;
+    let name = format!("Local\\TapTap_CursorWatchdog_{}", std::process::id());
+    let name_wide = wide(&name);
+    let mutex = unsafe { CreateMutexW(None, true, PCWSTR(name_wide.as_ptr())) }.ok()?;
+    let mut command = std::process::Command::new(executable);
+    command
+        .arg(WATCHDOG_FLAG)
+        .arg(&name)
+        .creation_flags(CREATE_NO_WINDOW.0);
+    match command.spawn() {
+        Ok(_child) => Some(CursorWatchdog(mutex)),
+        Err(_) => {
+            unsafe {
+                let _ = CloseHandle(mutex);
+            }
+            None
+        }
+    }
+}
+
+pub fn watchdog_name_from_args() -> Option<String> {
+    parse_watchdog_name(std::env::args_os())
+}
+
+fn parse_watchdog_name(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<String> {
+    let _executable = args.next()?;
+    if args.next().as_deref() != Some(std::ffi::OsStr::new(WATCHDOG_FLAG)) {
+        return None;
+    }
+    args.next()
+        .and_then(|name| name.to_str().map(str::to_owned))
+}
+
+/// Waits for the parent process to end, then restores the System Cursors.
+pub fn run_watchdog(name: &str) {
+    let name_wide = wide(name);
+    unsafe {
+        for _ in 0..100 {
+            if let Ok(mutex) = OpenMutexW(
+                SYNCHRONIZATION_SYNCHRONIZE,
+                false,
+                PCWSTR(name_wide.as_ptr()),
+            ) {
+                let _ = WaitForSingleObject(mutex, INFINITE);
+                let _ = CloseHandle(mutex);
+                if !another_instance_is_running() {
+                    restore_system_cursors_now();
+                }
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    if !another_instance_is_running() {
+        restore_system_cursors_now();
+    }
+}
+
+fn another_instance_is_running() -> bool {
+    let name_wide = wide(crate::SINGLE_INSTANCE_MUTEX);
+    unsafe {
+        match OpenMutexW(
+            SYNCHRONIZATION_SYNCHRONIZE,
+            false,
+            PCWSTR(name_wide.as_ptr()),
+        ) {
+            Ok(mutex) => {
+                let _ = CloseHandle(mutex);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_watchdog_name;
+    use std::ffi::OsString;
+
+    fn args(items: &[&str]) -> std::vec::IntoIter<OsString> {
+        items
+            .iter()
+            .map(OsString::from)
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    #[test]
+    fn watchdog_name_is_read_only_from_its_own_flag() {
+        assert_eq!(
+            parse_watchdog_name(args(&["taptap.exe", "--restore-cursors", "Local\\x"])),
+            Some("Local\\x".to_string())
+        );
+        assert_eq!(parse_watchdog_name(args(&["taptap.exe"])), None);
+        assert_eq!(parse_watchdog_name(args(&["taptap.exe", "--other"])), None);
+        assert_eq!(
+            parse_watchdog_name(args(&["taptap.exe", "--restore-cursors"])),
+            None
+        );
+    }
 }

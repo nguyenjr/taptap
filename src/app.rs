@@ -72,7 +72,6 @@ impl App {
                 };
                 self.command(command, platform);
             }
-            Event::MouseButton(_) => {}
             Event::SettingsLoaded(settings) => {
                 self.state.apply(Command::SettingsLoaded(settings));
                 platform.emit(Effect::StateChanged);
@@ -168,9 +167,7 @@ mod tests {
     use super::App;
     use crate::hand_art::HandStyle;
     use crate::overlay_state::OverlayState;
-    use crate::platform::{
-        Effect, Event, FakePlatform, Hotkey, MenuAction, MouseButtonEvent, NotifyKind,
-    };
+    use crate::platform::{Effect, Event, FakePlatform, Hotkey, MenuAction, NotifyKind};
     use crate::settings::{HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_ALT};
     use std::sync::Arc;
 
@@ -392,16 +389,12 @@ mod tests {
 
     #[test]
     fn presentation_suppresses_clicks_only_while_active() {
-        let (app, _) = run(vec![
-            Event::Menu(MenuAction::TogglePresentation),
-            Event::MouseButton(MouseButtonEvent::LeftDown),
-        ]);
+        let (app, _) = run(vec![Event::Menu(MenuAction::TogglePresentation)]);
         assert!(app.state().suppresses_clicks());
 
         let (app, _) = run(vec![
             Event::Menu(MenuAction::TogglePresentation),
             Event::Hotkey(Hotkey::ToggleActive),
-            Event::MouseButton(MouseButtonEvent::Right),
         ]);
         assert!(!app.state().suppresses_clicks());
     }
