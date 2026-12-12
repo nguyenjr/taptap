@@ -1,6 +1,6 @@
 # TapTap
 
-**TapTap** is a lightweight, high-performance animated mouse cursor overlay for Windows. Built in native Rust with the Win32 API, it replaces the system cursor with a spring-driven cartoon hand that reacts to rapid clicking with comic-book impact lines and synthesized sounds.
+**TapTap** is a lightweight, high-performance animated mouse cursor overlay for Windows. Built in native Rust with the Win32 API, it replaces the system cursor with a spring-driven cartoon hand that reacts to rapid clicking with comic-book impact lines or cartoon snowflakes, plus synthesized sounds.
 
 ![TapTap Demo](docs/assets/taptap-demo.gif)
 
@@ -14,16 +14,30 @@
 
 ---
 
+## Tap Effects
+
+The Impact drawn on every Poke is selectable:
+
+| Comic | Winter |
+| :---: | :---: |
+| <img src="docs/assets/classic-impact-4.png" alt="Comic Tap Effect at high combo heat" width="220" /> | <img src="docs/assets/winter-4.png" alt="Winter Tap Effect at high combo heat" width="220" /> |
+
+- **Comic** (default) — tapered comic rays with staggered timing and a shockwave arc.
+- **Winter** — outlined six-arm snowflakes with chevron branches and a frost ring.
+
+Both effects scatter in every direction, and Combo Heat grows their count, size, travel distance, and colour.
+
+---
+
 ## Features
 
 - **Transparent click-through overlay** — renders above applications without blocking the input underneath.
 - **Spring-driven animation** — damped oscillators drive translation, wrist tilt, and scaling. Rapid clicks compound combo heat, winding the hand up for harder strikes.
-- **Cartoon impact effects** — tapered comic rays, staggered burst timing, and secondary shockwave arcs around the fingertip, or a Winter Tap Effect with outlined snowflakes, a frost ring, and combo-driven flake count.
+- **Tap effects** — Comic (tapered rays, staggered bursts, shockwave arcs) or Winter (outlined six-arm snowflakes with chevron branches, centre dots, and a frost ring). Bursts scatter in every direction, and combo heat grows their count, size, travel distance, and colour.
 - **Procedural audio** — five built-in click sounds (Wood Knock, Click, Bell, balloon-pop Pop, and Jingle Bell) generated in memory with no asset files. Combo heat raises pitch and intensity; volume runs from Off to 100%.
 - **Presentation Mode** — while the overlay is Active, suppresses mouse clicks globally while keeping the animation and sound, so you can point at screen elements without activating them. A status line at the bottom-right of the screen shows while Presentation Mode is suppressing clicks and names the exit hotkey.
 - **Customizable hand size** — presets (75%, 100%, 135%, 175%) plus 10% steps, clamped to 50–200%.
 - **Hand styles** — Classic and Gingerbread, with the same geometry and hotspot; the Gingerbread Hand is light brown with white icing piping and a squiggle cuff.
-- **Tap effects** — Comic (rays and arcs) or Winter (snowflakes and a frost ring); both grow with combo heat.
 - **Robust failsafes** — restores the system cursors on exit, crash, or emergency termination.
 - **Single-instance enforcement** — a global OS mutex guarantees only one instance runs.
 - **Per-monitor DPI scaling** — keeps the hand correctly sized on mixed-DPI displays.
