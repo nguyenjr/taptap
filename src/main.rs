@@ -2038,6 +2038,71 @@ impl Drop for SettingsDialog {
     }
 }
 
+/// Frame durations collected while `TAPTAP_PROFILE` is set.
+#[derive(Default)]
+struct FrameProfiler {
+    frames: Vec<f32>,
+}
+
+impl FrameProfiler {
+    const SUMMARY_EVERY: usize = 600;
+
+    fn record(&mut self, dt: f32) {
+        self.frames.push(dt * 1000.0);
+    }
+
+    fn should_summarize(&self) -> bool {
+        self.frames.len() >= Self::SUMMARY_EVERY
+    }
+
+    /// Drains the samples and returns the summary line for the log.
+    fn summarize(&mut self) -> String {
+        let line = frame_summary(&self.frames);
+        self.frames.clear();
+        line
+    }
+}
+
+/// Summarizes frame durations in milliseconds: count, mean, p95, max, achieved fps.
+fn frame_summary(frames: &[f32]) -> String {
+    if frames.is_empty() {
+        return "frames=0".to_string();
+    }
+    let mut sorted = frames.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let count = sorted.len();
+    let mean = sorted.iter().sum::<f32>() / count as f32;
+    let p95 = sorted[((count as f32 * 0.95) as usize).min(count - 1)];
+    let max = sorted[count - 1];
+    let fps = if mean > 0.0 { 1000.0 / mean } else { 0.0 };
+    format!("frames={count} avg={mean:.2}ms p95={p95:.2}ms max={max:.2}ms fps={fps:.1}")
+}
+
+fn profile_enabled() -> bool {
+    std::env::var_os("TAPTAP_PROFILE").is_some()
+}
+
+fn profile_log_path() -> std::path::PathBuf {
+    let dir = std::env::var_os("TEMP")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    dir.join("taptap-profile.log")
+}
+
+fn write_profile_summary(line: &str) {
+    if cfg!(debug_assertions) {
+        eprintln!("TapTap profile: {line}");
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(profile_log_path())
+    {
+        use std::io::Write;
+        let _ = writeln!(file, "{line}");
+    }
+}
+
 fn guard_render_thread(work: impl FnOnce(), on_failure: impl FnOnce()) {
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
         on_failure();
@@ -2145,6 +2210,7 @@ fn run_render_thread(
 
         let mut last_tick = Instant::now();
         let mut frame_count: u32 = 0;
+        let mut profiler = profile_enabled().then(FrameProfiler::default);
         let mut painted = false;
         let mut last_position = (i32::MIN, i32::MIN);
         let mut last_hand = HandStyle::default();
@@ -2155,6 +2221,13 @@ fn run_render_thread(
             let now = Instant::now();
             let dt = (now - last_tick).as_secs_f32().min(0.05);
             last_tick = now;
+            if let Some(profiler) = &mut profiler {
+                profiler.record(dt);
+                if profiler.should_summarize() {
+                    let line = profiler.summarize();
+                    write_profile_summary(&line);
+                }
+            }
 
             let mut force_topmost = false;
 
@@ -3321,6 +3394,46 @@ mod tests {
                 DispatchMessageW(&msg);
             }
         }
+    }
+
+    #[test]
+    fn frame_summary_reports_mean_p95_max_and_fps() {
+        let line = frame_summary(&[10.0, 20.0, 30.0, 40.0]);
+        assert_eq!(
+            line,
+            "frames=4 avg=25.00ms p95=40.00ms max=40.00ms fps=40.0"
+        );
+    }
+
+    #[test]
+    fn frame_summary_of_ninety_five_percent_picks_the_high_sample() {
+        let mut frames: Vec<f32> = (1..=100).map(|n| n as f32).collect();
+        frames.reverse();
+        let line = frame_summary(&frames);
+        assert!(line.contains("p95=96.00ms"), "{line}");
+        assert!(line.contains("max=100.00ms"), "{line}");
+    }
+
+    #[test]
+    fn frame_summary_handles_empty_and_single_samples() {
+        assert_eq!(frame_summary(&[]), "frames=0");
+        assert_eq!(
+            frame_summary(&[16.0]),
+            "frames=1 avg=16.00ms p95=16.00ms max=16.00ms fps=62.5"
+        );
+    }
+
+    #[test]
+    fn profiler_summarizes_only_after_a_full_batch() {
+        let mut profiler = FrameProfiler::default();
+        for _ in 0..FrameProfiler::SUMMARY_EVERY - 1 {
+            profiler.record(0.008);
+        }
+        assert!(!profiler.should_summarize());
+        profiler.record(0.008);
+        assert!(profiler.should_summarize());
+        assert!(profiler.summarize().starts_with("frames=600"));
+        assert!(!profiler.should_summarize(), "summarize drains the samples");
     }
 
     #[test]
