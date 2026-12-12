@@ -118,9 +118,6 @@ enum InputEvent {
     PreviewClickSound(SoundPreset),
 }
 
-/// The fixed frame budget for painting the Overlay: 60 Hz.
-const FRAME_BUDGET: Duration = Duration::from_micros(16_667);
-
 /// How often `HWND_TOPMOST` is re-asserted while drawing, at most.
 const TOPMOST_PERIOD: Duration = Duration::from_secs(1);
 
@@ -133,31 +130,19 @@ const IDLE_BACKSTOP: Duration = Duration::from_secs(1);
 enum FrameDecision {
     /// Nothing can change what is drawn; block until the wake event signals.
     WaitForWake,
-    /// Something can change but the frame budget has not elapsed yet.
-    WaitForFrame(Duration),
     /// Paint a frame now.
     Paint,
 }
 
-/// Decides between painting, waiting out the frame budget, and blocking.
-/// `budget_left` is the time until the next frame is allowed, if a pace is set.
-fn frame_decision(
-    active: bool,
-    animating: bool,
-    changed: bool,
-    painted: bool,
-    budget_left: Option<Duration>,
-) -> FrameDecision {
+/// Decides between painting and blocking until the next wake.
+fn frame_decision(active: bool, animating: bool, changed: bool, painted: bool) -> FrameDecision {
     if !active {
         return FrameDecision::WaitForWake;
     }
     if painted && !(animating || changed) {
         return FrameDecision::WaitForWake;
     }
-    match budget_left {
-        Some(left) if !left.is_zero() => FrameDecision::WaitForFrame(left),
-        _ => FrameDecision::Paint,
-    }
+    FrameDecision::Paint
 }
 
 /// Auto-reset Win32 event that wakes the render thread: every path that can
@@ -2307,7 +2292,6 @@ fn run_render_thread(
         let mut last_dpi: Option<(HMONITOR, f32)> = None;
         let mut last_topmost: Option<Instant> = None;
         let mut last_heat_tick = Instant::now();
-        let mut next_frame: Option<Instant> = None;
         let mut snapshot_cache = SnapshotCache::new(&ctx.state);
 
         while ctx.running.load(Ordering::Relaxed) {
@@ -2343,7 +2327,6 @@ fn run_render_thread(
 
             let (mx, my) = ctx.mouse_position();
             let changed = (mx, my) != last_position || last_snapshot != Some(snapshot);
-            let budget_left = next_frame.map(|deadline| deadline.saturating_duration_since(now));
             let animating = snapshot.active && animator.is_animating();
 
             // Topmost on input happens at once, even when the paint is paced;
@@ -2361,22 +2344,17 @@ fn run_render_thread(
                 );
             }
 
-            match frame_decision(snapshot.active, animating, changed, painted, budget_left) {
+            match frame_decision(snapshot.active, animating, changed, painted) {
                 FrameDecision::WaitForWake => {
                     // Nothing to draw: block until the wake event signals.
                     // Every path that can change what is drawn signals it, so
                     // no wake is missed; the backstop only guards against a
                     // bug in one of those paths.
                     summarize_profile(&mut profiler);
-                    next_frame = None;
                     ctx.wait_for_wake(IDLE_BACKSTOP.as_millis() as u32);
                     // Reset the animation clock so the next step uses a
                     // sensible dt, however long the wait was.
                     last_tick = Instant::now();
-                    continue;
-                }
-                FrameDecision::WaitForFrame(left) => {
-                    ctx.wait_for_wake(left.as_millis().max(1) as u32);
                     continue;
                 }
                 FrameDecision::Paint => {}
@@ -2398,11 +2376,9 @@ fn run_render_thread(
             }
 
             // A frame is due. Advance the animation to now, then draw it.
-            let frame_start = Instant::now();
             let dt = (now - last_tick).as_secs_f32().min(0.05);
             last_tick = now;
             animator.step(dt, snapshot.scale_pct as f32 / 100.0);
-            next_frame = Some(frame_start + FRAME_BUDGET);
             summarize_profile(&mut profiler);
 
             painted = true;
@@ -3579,7 +3555,7 @@ mod tests {
     #[test]
     fn an_inactive_overlay_blocks_with_no_timeout() {
         assert_eq!(
-            frame_decision(false, true, true, true, Some(Duration::from_millis(5))),
+            frame_decision(false, true, true, true),
             FrameDecision::WaitForWake
         );
     }
@@ -3587,32 +3563,24 @@ mod tests {
     #[test]
     fn a_settled_scene_blocks_with_no_timeout() {
         assert_eq!(
-            frame_decision(true, false, false, true, Some(Duration::from_millis(5))),
+            frame_decision(true, false, false, true),
             FrameDecision::WaitForWake
         );
         // The first frame always paints, even with nothing moving.
         assert_eq!(
-            frame_decision(true, false, false, false, None),
+            frame_decision(true, false, false, false),
             FrameDecision::Paint
         );
     }
 
     #[test]
-    fn motion_or_change_paints_but_respects_the_frame_budget() {
+    fn motion_or_change_paints_unpaced() {
         assert_eq!(
-            frame_decision(true, true, false, true, None),
+            frame_decision(true, true, false, true),
             FrameDecision::Paint
         );
         assert_eq!(
-            frame_decision(true, false, true, true, None),
-            FrameDecision::Paint
-        );
-        assert_eq!(
-            frame_decision(true, true, false, true, Some(Duration::from_millis(4))),
-            FrameDecision::WaitForFrame(Duration::from_millis(4))
-        );
-        assert_eq!(
-            frame_decision(true, true, false, true, Some(Duration::ZERO)),
+            frame_decision(true, false, true, true),
             FrameDecision::Paint
         );
     }
