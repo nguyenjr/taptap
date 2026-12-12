@@ -260,7 +260,7 @@ fn format_hand_style(settings: &Settings) -> String {
 }
 
 fn parse_tap_effect(value: &str, settings: &mut Settings) {
-    if let Some(effect) = TapEffect::from_id(value.trim()) {
+    if let Some(effect) = TapEffect::from_id(&value.trim().to_ascii_lowercase()) {
         settings.tap_effect = effect;
     }
 }
@@ -808,6 +808,11 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
             "scale_pct=100\nhand_style=gingerbread\ntap_effect=winter\nsound=jingle\nvolume=100\nhotkey_toggle_active=6:80\nhotkey_toggle_presentation=6:77\nhotkey_scale_up=6:187\nhotkey_scale_down=6:189\nhotkey_quit=6:81\n"
+        );
+        fs::write(&file, "tap_effect=Winter\n").unwrap();
+        assert_eq!(
+            Settings::load_from(&file).unwrap().tap_effect,
+            TapEffect::WINTER
         );
         fs::write(&file, "hand_style=unknown\ntap_effect=unknown\n").unwrap();
         assert_eq!(Settings::load_from(&file).unwrap(), Settings::default());

@@ -660,7 +660,7 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: None,
             action: MenuAction::SetTapEffect(tap_effect),
             group: MenuGroup::TapEffect,
-            checked: tap_effect == TapEffect::COMIC,
+            checked: tap_effect == TapEffect::default(),
         });
     }
     bindings
@@ -2161,13 +2161,13 @@ fn run_render_thread(
             while let Ok(ev) = rx.try_recv() {
                 match ev {
                     InputEvent::LeftDown => {
-                        animator.trigger_click(true, ctx.state.snapshot().tap_effect);
                         let snapshot = ctx.state.snapshot();
+                        animator.poke(snapshot.tap_effect);
                         audio.play_poke(animator.combo_heat, snapshot.sound, snapshot.volume);
                         force_topmost = true;
                     }
                     InputEvent::LeftUp => {
-                        animator.trigger_click(false, ctx.state.snapshot().tap_effect);
+                        animator.release();
                         force_topmost = true;
                     }
                     InputEvent::RightEvent => {
@@ -2594,7 +2594,8 @@ impl Win32Platform {
                     let combo = match id {
                         ID_STYLE_COMBO => dialog.style_combo,
                         ID_SOUND_COMBO => dialog.sound_combo,
-                        _ => dialog.effect_combo,
+                        ID_EFFECT_COMBO => dialog.effect_combo,
+                        _ => unreachable!("ResizeDropdown only targets combo boxes"),
                     };
                     resize_combo_dropdown(combo);
                     return SettingsMessage::Handled;
@@ -3161,6 +3162,14 @@ mod tests {
         );
         assert_eq!(
             settings_intent(ID_SOUND_COMBO, CBN_SELCHANGE as usize),
+            SettingsIntent::ReadControls
+        );
+        assert_eq!(
+            settings_intent(ID_EFFECT_COMBO, CBN_DROPDOWN as usize),
+            SettingsIntent::ResizeDropdown(ID_EFFECT_COMBO)
+        );
+        assert_eq!(
+            settings_intent(ID_EFFECT_COMBO, CBN_SELCHANGE as usize),
             SettingsIntent::ReadControls
         );
         assert_eq!(
