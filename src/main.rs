@@ -2288,6 +2288,7 @@ fn run_render_thread(
         let mut profiler = profile_enabled().then(FrameProfiler::default);
         let mut painted = false;
         let mut last_position = (i32::MIN, i32::MIN);
+        let mut last_present_position: Option<(i32, i32)> = None;
         let mut last_snapshot: Option<OverlayStateSnapshot> = None;
         let mut last_dpi: Option<(HMONITOR, f32)> = None;
         let mut last_topmost: Option<Instant> = None;
@@ -2397,31 +2398,50 @@ fn run_render_thread(
                 }
             };
             let user_scale = snapshot.scale_pct as f32 / 100.0;
-            let pixels = animator.render_bgra(dpi_scale, user_scale, snapshot.hand_style);
-
-            std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits_ptr as *mut u8, pixels.len());
-
             let dst_pt = POINT {
                 x: mx - HOTSPOT_X,
                 y: my - HOTSPOT_Y,
             };
+            let position_changed = last_present_position != Some((dst_pt.x, dst_pt.y));
+            let dst_slice = std::slice::from_raw_parts_mut(
+                bits_ptr as *mut u8,
+                (CANVAS_SIZE * CANVAS_SIZE * 4) as usize,
+            );
+            let dirty = animator.render_bgra(dst_slice, dpi_scale, user_scale, snapshot.hand_style);
+
             let wnd_size = SIZE {
                 cx: CANVAS_SIZE as i32,
                 cy: CANVAS_SIZE as i32,
             };
             let src_pt = POINT { x: 0, y: 0 };
 
-            let _ = UpdateLayeredWindow(
-                hwnd,
-                resources.screen_dc,
-                Some(&dst_pt),
-                Some(&wnd_size),
-                resources.mem_dc,
-                Some(&src_pt),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
-            );
+            // Present only the dirty region when the window stayed put. While
+            // it moves, the whole window is presented: dirty presentation at a
+            // new position has not been proven artifact-free by hand yet.
+            let dirty_rect = RECT {
+                left: dirty.left(),
+                top: dirty.top(),
+                right: dirty.right(),
+                bottom: dirty.bottom(),
+            };
+            let info = UPDATELAYEREDWINDOWINFO {
+                cbSize: std::mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                hdcDst: resources.screen_dc,
+                pptDst: (&dst_pt) as *const POINT,
+                psize: (&wnd_size) as *const SIZE,
+                hdcSrc: resources.mem_dc,
+                pptSrc: (&src_pt) as *const POINT,
+                crKey: COLORREF(0),
+                pblend: (&blend) as *const BLENDFUNCTION,
+                dwFlags: ULW_ALPHA,
+                prcDirty: if position_changed || dirty.is_empty() {
+                    std::ptr::null()
+                } else {
+                    &dirty_rect
+                },
+            };
+            let _ = UpdateLayeredWindowIndirect(hwnd, &info);
+            last_present_position = Some((dst_pt.x, dst_pt.y));
             if let Some(profiler) = &mut profiler {
                 // The interval since the previous frame, as before the change,
                 // so achieved fps stays comparable with the baseline.
