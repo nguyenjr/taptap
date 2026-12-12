@@ -525,26 +525,53 @@ fn shard_envelope(local_age: f32, local_max: f32) -> (f32, f32, f32) {
     (p, ease_out, pop_env)
 }
 
+/// Strokes `path` once and records the bounds: half the stroke width is how
+/// far the ink can extend beyond the path geometry.
+fn stroke_recorded(
+    canvas: &mut Pixmap,
+    bounds: &mut DrawBounds,
+    path: &Path,
+    color: (u8, u8, u8),
+    width: f32,
+    alpha: u8,
+) {
+    bounds.add_path(path, Transform::default(), width * 0.5);
+    canvas.stroke_path(
+        path,
+        &solid_paint(color.0, color.1, color.2, alpha),
+        &round_stroke(width),
+        Transform::default(),
+        None,
+    );
+}
+
+/// Strokes `path` with an outline and a core, recording their bounds.
 fn stroke_inked(
     canvas: &mut Pixmap,
+    bounds: &mut DrawBounds,
     path: &Path,
     color: (u8, u8, u8),
     outline_width: f32,
     core_width: f32,
     alpha: u8,
 ) {
-    let (r, g, b) = color;
-    canvas.stroke_path(
+    stroke_recorded(canvas, bounds, path, (0, 0, 0), outline_width, alpha);
+    stroke_recorded(canvas, bounds, path, color, core_width, alpha);
+}
+
+/// Fills `path` and records its bounds; a fill extends exactly to the path.
+fn fill_inked(
+    canvas: &mut Pixmap,
+    bounds: &mut DrawBounds,
+    path: &Path,
+    color: (u8, u8, u8),
+    alpha: u8,
+) {
+    bounds.add_path(path, Transform::default(), 0.0);
+    canvas.fill_path(
         path,
-        &solid_paint(0, 0, 0, alpha),
-        &round_stroke(outline_width),
-        Transform::default(),
-        None,
-    );
-    canvas.stroke_path(
-        path,
-        &solid_paint(r, g, b, alpha),
-        &round_stroke(core_width),
+        &solid_paint(color.0, color.1, color.2, alpha),
+        FillRule::Winding,
         Transform::default(),
         None,
     );
@@ -650,21 +677,15 @@ fn draw_comic_burst(
 
     if let Some(rays_path) = rays_pb.finish() {
         // The black outline stroke is the widest thing the rays draw.
-        bounds.add_path(&rays_path, Transform::default(), 4.5 * effect_scale * 0.5);
-        canvas.stroke_path(
+        stroke_recorded(
+            canvas,
+            bounds,
             &rays_path,
-            &solid_paint(0, 0, 0, 255),
-            &round_stroke(4.5 * effect_scale),
-            Transform::default(),
-            None,
+            (0, 0, 0),
+            4.5 * effect_scale,
+            255,
         );
-        canvas.fill_path(
-            &rays_path,
-            &solid_paint(r_col, g_col, b_col, 255),
-            FillRule::Winding,
-            Transform::default(),
-            None,
-        );
+        fill_inked(canvas, bounds, &rays_path, (r_col, g_col, b_col), 255);
     }
 
     if b.heat_at_spawn >= 2.2 {
@@ -695,13 +716,9 @@ fn draw_comic_burst(
                 if let Some(arc_path) = arc_pb.finish() {
                     let arc_thick =
                         (2.5 + b.heat_at_spawn * 0.25).min(5.5) * arc_pop * effect_scale;
-                    bounds.add_path(
-                        &arc_path,
-                        Transform::default(),
-                        (arc_thick + 3.8 * effect_scale) * 0.5,
-                    );
                     stroke_inked(
                         canvas,
+                        bounds,
                         &arc_path,
                         (r_col, g_col, b_col),
                         arc_thick + 3.8 * effect_scale,
@@ -749,13 +766,9 @@ fn draw_winter_burst(
 
         if let Some(ink_path) = ink.finish() {
             // The outline stroke is the widest thing the snowflake draws.
-            bounds.add_path(
-                &ink_path,
-                Transform::default(),
-                (radius * 0.14).max(0.9) * 0.5,
-            );
             stroke_inked(
                 canvas,
+                bounds,
                 &ink_path,
                 (r_col, g_col, b_col),
                 (radius * 0.14).max(0.9),
@@ -765,24 +778,11 @@ fn draw_winter_burst(
         }
 
         if let Some(dot_path) = dots.finish() {
-            bounds.add_path(&dot_path, Transform::default(), 0.0);
-            canvas.fill_path(
-                &dot_path,
-                &solid_paint(0, 0, 0, 255),
-                FillRule::Winding,
-                Transform::default(),
-                None,
-            );
+            fill_inked(canvas, bounds, &dot_path, (0, 0, 0), 255);
             let mut core = PathBuilder::new();
             core.push_circle(fx, fy, radius * 0.09);
             if let Some(core_path) = core.finish() {
-                canvas.fill_path(
-                    &core_path,
-                    &solid_paint(r_col, g_col, b_col, 255),
-                    FillRule::Winding,
-                    Transform::default(),
-                    None,
-                );
+                fill_inked(canvas, bounds, &core_path, (r_col, g_col, b_col), 255);
             }
         }
     }
@@ -808,13 +808,9 @@ fn draw_winter_burst(
         if let Some(ring_path) = ring.finish() {
             let thickness = (2.4 + b.heat_at_spawn * 0.22).min(5.0) * ring_pop * effect_scale;
             let alpha = (220.0 * ring_pop) as u8;
-            bounds.add_path(
-                &ring_path,
-                Transform::default(),
-                (thickness + 3.0 * effect_scale) * 0.5,
-            );
             stroke_inked(
                 canvas,
+                bounds,
                 &ring_path,
                 (r_col, g_col, b_col),
                 thickness + 3.0 * effect_scale,
@@ -828,12 +824,12 @@ fn draw_winter_burst(
 #[cfg(test)]
 mod tests {
     use super::{
-        add_snowflake, hand_svg, winter_color, DirtyRect, PokeAnimator, TapEffect, CANVAS_SIZE,
-        HOTSPOT_X, HOTSPOT_Y,
+        add_snowflake, fill_inked, hand_svg, stroke_recorded, winter_color, DirtyRect, DrawBounds,
+        PokeAnimator, TapEffect, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y,
     };
     use crate::hand_art::{HandStyle, HAND_STYLES};
     use resvg::usvg::{Options, Tree};
-    use tiny_skia::{PathBuilder, Rect};
+    use tiny_skia::{PathBuilder, Pixmap, Rect};
 
     /// Renders a frame into a fresh buffer and checks the dirty-region
     /// invariant on its own terms: every visible canvas pixel is inside the
@@ -868,6 +864,31 @@ mod tests {
             }
         }
         dirty
+    }
+
+    #[test]
+    fn ink_helpers_record_the_reach_of_what_they_draw() {
+        // A horizontal line at y=100 from x=20 to x=120: the ink can only
+        // extend sideways from it by half the stroke width.
+        let mut ink = PathBuilder::new();
+        ink.move_to(20.0, 100.0);
+        ink.line_to(120.0, 100.0);
+        let path = ink.finish().expect("line path");
+
+        let mut canvas = Pixmap::new(256, 256).expect("canvas");
+        let mut bounds = DrawBounds::default();
+        stroke_recorded(&mut canvas, &mut bounds, &path, (255, 255, 255), 10.0, 255);
+        let recorded = bounds.bounds.expect("stroke bounds");
+        assert!(recorded.left() <= 15.0);
+        assert!(recorded.right() >= 125.0);
+        assert!(recorded.top() <= 95.0);
+        assert!(recorded.bottom() >= 105.0);
+
+        let mut filled = DrawBounds::default();
+        fill_inked(&mut canvas, &mut filled, &path, (255, 255, 255), 255);
+        let recorded = filled.bounds.expect("fill bounds");
+        assert!(recorded.left() <= 20.0 && recorded.right() >= 120.0);
+        assert!(recorded.top() >= 95.0 && recorded.bottom() <= 105.0);
     }
 
     #[test]

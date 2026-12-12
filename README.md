@@ -115,7 +115,7 @@ git clone https://github.com/nguyenjr/taptap.git
 cd taptap
 ```
 
-2. Build the release binary (size optimizations and embedded Windows resources/icon):
+2. Build the release binary (speed optimizations, LTO and embedded Windows resources/icon):
 
 ```bash
 cargo build --release

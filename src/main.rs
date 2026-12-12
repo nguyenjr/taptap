@@ -118,12 +118,39 @@ enum InputEvent {
     PreviewClickSound(SoundPreset),
 }
 
-/// How often `HWND_TOPMOST` is re-asserted while drawing, at most.
+/// How often `HWND_TOPMOST` is re-asserted while the Overlay is active, at most.
 const TOPMOST_PERIOD: Duration = Duration::from_secs(1);
 
 /// Safety timeout on the otherwise infinite idle wait: even a missed wake
 /// self-heals within about a second instead of freezing the Overlay.
 const IDLE_BACKSTOP: Duration = Duration::from_secs(1);
+
+/// How long the render thread may block before it must wake again: the time
+/// left until the next topmost re-assert while the Overlay is active (so the
+/// re-assert also happens while blocked), never longer than the idle backstop.
+fn blocking_timeout(active: bool, since_topmost: Option<Duration>) -> Duration {
+    if !active {
+        return IDLE_BACKSTOP;
+    }
+    let remaining =
+        since_topmost.map_or(Duration::ZERO, |since| TOPMOST_PERIOD.saturating_sub(since));
+    remaining.min(IDLE_BACKSTOP)
+}
+
+/// Keeps the Overlay window above everything else.
+fn reassert_topmost(hwnd: HWND) {
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING,
+        );
+    }
+}
 
 /// What the render loop should do next.
 #[derive(Debug, PartialEq, Eq)]
@@ -166,7 +193,8 @@ impl WakeEvent {
         }
     }
 
-    /// Blocks until signaled or `timeout_ms` elapses; true when signaled.
+    /// Blocks until signaled or `timeout_ms` elapses; true when signaled, so
+    /// a caller can tell a wake from a timed-out wait.
     fn wait(&self, timeout_ms: u32) -> bool {
         unsafe { WaitForSingleObject(self.0, timeout_ms) == WAIT_OBJECT_0 }
     }
@@ -836,8 +864,6 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
         let hook_struct = *(lparam.0 as *const MSLLHOOKSTRUCT);
         ctx.mouse_x.store(hook_struct.pt.x, Ordering::Relaxed);
         ctx.mouse_y.store(hook_struct.pt.y, Ordering::Relaxed);
-        // The position is published; wake the render thread so it can follow.
-        ctx.wake();
 
         let msg = wparam.0 as u32;
         let animation = if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK {
@@ -854,12 +880,18 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
             if ctx.state.active() {
                 let _ = ctx.input_tx.try_send(animation);
             }
-            if ctx.state.suppresses_clicks()
-                && PRESENTATION_HOTKEY_REGISTERED.load(Ordering::SeqCst)
-                && !click_allowed_in_presentation(hook_struct.pt.x, hook_struct.pt.y)
-            {
-                return LRESULT(1);
-            }
+        }
+
+        // Publish everything first, then wake: an auto-reset wait can consume
+        // the wake before the event is queued if the order were reversed.
+        ctx.wake();
+
+        if animation.is_some()
+            && ctx.state.suppresses_clicks()
+            && PRESENTATION_HOTKEY_REGISTERED.load(Ordering::SeqCst)
+            && !click_allowed_in_presentation(hook_struct.pt.x, hook_struct.pt.y)
+        {
+            return LRESULT(1);
         }
     }
     CallNextHookEx(None, code, wparam, lparam)
@@ -2331,18 +2363,10 @@ fn run_render_thread(
             let animating = snapshot.active && animator.is_animating();
 
             // Topmost on input happens at once, even when the paint is paced;
-            // otherwise it is re-asserted at most once per second while drawing.
+            // otherwise it is re-asserted at most once per second while active.
             if snapshot.active && force_topmost {
                 last_topmost = Some(now);
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING,
-                );
+                reassert_topmost(hwnd);
             }
 
             match frame_decision(snapshot.active, animating, changed, painted) {
@@ -2350,9 +2374,19 @@ fn run_render_thread(
                     // Nothing to draw: block until the wake event signals.
                     // Every path that can change what is drawn signals it, so
                     // no wake is missed; the backstop only guards against a
-                    // bug in one of those paths.
+                    // bug in one of those paths. While active, the wait is
+                    // bounded by the remaining topmost period so the re-assert
+                    // still happens while blocked.
                     summarize_profile(&mut profiler);
-                    ctx.wait_for_wake(IDLE_BACKSTOP.as_millis() as u32);
+                    let since_topmost = last_topmost.map(|at| now.saturating_duration_since(at));
+                    let timeout = blocking_timeout(snapshot.active, since_topmost);
+                    let signaled = ctx.wait_for_wake(timeout.as_millis() as u32);
+                    // A timed-out wait while active means the topmost period
+                    // elapsed during it: re-assert it now.
+                    if !signaled && snapshot.active {
+                        last_topmost = Some(Instant::now());
+                        reassert_topmost(hwnd);
+                    }
                     // Reset the animation clock so the next step uses a
                     // sensible dt, however long the wait was.
                     last_tick = Instant::now();
@@ -2361,19 +2395,11 @@ fn run_render_thread(
                 FrameDecision::Paint => {}
             }
 
-            // At most once per second while drawing; never while blocked.
+            // At most once per second while painting.
             let topmost_due = last_topmost.is_none_or(|since| since.elapsed() >= TOPMOST_PERIOD);
             if topmost_due {
                 last_topmost = Some(now);
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING,
-                );
+                reassert_topmost(hwnd);
             }
 
             // A frame is due. Advance the animation to now, then draw it.
@@ -2407,6 +2433,7 @@ fn run_render_thread(
                 bits_ptr as *mut u8,
                 (CANVAS_SIZE * CANVAS_SIZE * 4) as usize,
             );
+            let frame_start = Instant::now();
             let dirty = animator.render_bgra(dst_slice, dpi_scale, user_scale, snapshot.hand_style);
 
             let wnd_size = SIZE {
@@ -2443,9 +2470,9 @@ fn run_render_thread(
             let _ = UpdateLayeredWindowIndirect(hwnd, &info);
             last_present_position = Some((dst_pt.x, dst_pt.y));
             if let Some(profiler) = &mut profiler {
-                // The interval since the previous frame, as before the change,
-                // so achieved fps stays comparable with the baseline.
-                profiler.record(dt);
+                // The frame's own cost: render plus present, not the loop
+                // interval (which would include the wait between frames).
+                profiler.record(frame_start.elapsed().as_secs_f32());
             }
         }
     }
@@ -3043,7 +3070,7 @@ impl Platform for Win32Platform {
             }
             Effect::StopRenderThread => {
                 self.hook_ctx.running.store(false, Ordering::SeqCst);
-                // The render thread may be blocked with no timeout.
+                // The render thread may be blocked on the wake event.
                 self.hook_ctx.wake();
                 if let Some(handle) = self.render_thread.take() {
                     let _ = handle.join();
@@ -3573,15 +3600,40 @@ mod tests {
     }
 
     #[test]
-    fn an_inactive_overlay_blocks_with_no_timeout() {
+    fn an_inactive_overlay_waits_with_the_backstop_timeout() {
         assert_eq!(
             frame_decision(false, true, true, true),
             FrameDecision::WaitForWake
         );
+        assert_eq!(blocking_timeout(false, None), IDLE_BACKSTOP);
+        assert_eq!(
+            blocking_timeout(false, Some(Duration::from_millis(900))),
+            IDLE_BACKSTOP
+        );
     }
 
     #[test]
-    fn a_settled_scene_blocks_with_no_timeout() {
+    fn an_active_overlay_wakes_in_time_to_reassert_topmost() {
+        // Fresh topmost: block for the remaining period, still bounded by the backstop.
+        assert_eq!(blocking_timeout(true, Some(Duration::ZERO)), TOPMOST_PERIOD);
+        assert_eq!(
+            blocking_timeout(true, Some(Duration::from_millis(400))),
+            Duration::from_millis(600)
+        );
+        // Overdue (or never asserted): wake at once to re-assert it.
+        assert_eq!(
+            blocking_timeout(true, Some(Duration::from_secs(2))),
+            Duration::ZERO
+        );
+        assert_eq!(blocking_timeout(true, None), Duration::ZERO);
+        // Never waits longer than the backstop.
+        for age in [0, 250, 999, 1000, 5000] {
+            assert!(blocking_timeout(true, Some(Duration::from_millis(age))) <= IDLE_BACKSTOP);
+        }
+    }
+
+    #[test]
+    fn a_settled_scene_waits_with_the_backstop_timeout() {
         assert_eq!(
             frame_decision(true, false, false, true),
             FrameDecision::WaitForWake
