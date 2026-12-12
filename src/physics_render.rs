@@ -1,5 +1,6 @@
 use crate::hand_art::{HandArtParams, HandStyle, HAND_STYLES};
 use crate::spring::Spring;
+use crate::tap_effect::TapEffect;
 use rand::Rng;
 use resvg::usvg::{Options, Tree};
 use tiny_skia::{
@@ -71,6 +72,7 @@ struct ImpactBurst {
     age: f32,
     max_age: f32,
     heat_at_spawn: f32,
+    effect: TapEffect,
     rays: Vec<CartoonRay>,
     arc_start_rad: f32,
     arc_sweep_rad: f32,
@@ -112,7 +114,7 @@ impl PokeAnimator {
         }
     }
 
-    pub fn trigger_click(&mut self, is_down: bool) {
+    pub fn trigger_click(&mut self, is_down: bool, effect: TapEffect) {
         if is_down {
             self.combo_heat = (self.combo_heat + 1.2).min(12.0);
             let intensity = 1.0 + self.combo_heat * 0.18;
@@ -122,29 +124,24 @@ impl PokeAnimator {
             self.tilt_spring
                 .set(10.0 * intensity.min(2.0), -360.0 * intensity);
             self.scale_spring.add_velocity(2.2);
-            self.spawn_impact_burst();
+            self.spawn_impact_burst(effect);
         } else {
             self.poke_spring.add_velocity(-140.0);
         }
     }
 
-    fn spawn_impact_burst(&mut self) {
+    fn spawn_impact_burst(&mut self, effect: TapEffect) {
         let mut rng = rand::thread_rng();
-        let num_rays = (5 + (self.combo_heat * 0.75) as usize).min(13);
-
-        let start_deg = -235.0f32;
-        let end_deg = 10.0f32;
-        let span = end_deg - start_deg;
+        let winter = effect == TapEffect::WINTER;
+        let num_rays = if winter {
+            (2 + (self.combo_heat * 0.45) as usize).min(6)
+        } else {
+            (3 + (self.combo_heat * 0.45) as usize).min(8)
+        };
 
         let mut rays = Vec::with_capacity(num_rays);
         for i in 0..num_rays {
-            let base_t = if num_rays > 1 {
-                i as f32 / (num_rays - 1) as f32
-            } else {
-                0.5
-            };
-            let jitter = rng.gen_range(-7.5..7.5);
-            let deg = start_deg + span * base_t + jitter;
+            let deg: f32 = rng.gen_range(0.0..360.0);
 
             let is_primary = i % 2 == 0;
             let length_mult = if is_primary {
@@ -157,7 +154,7 @@ impl PokeAnimator {
                 angle: deg.to_radians(),
                 angular_vel: rng.gen_range(-1.2..1.2),
                 length_mult,
-                speed_mult: rng.gen_range(0.85..1.20),
+                speed_mult: rng.gen_range(0.7..1.4),
                 delay: if is_primary {
                     0.0
                 } else {
@@ -171,8 +168,13 @@ impl PokeAnimator {
 
         self.bursts.push(ImpactBurst {
             age: 0.0,
-            max_age: (0.19 + self.combo_heat * 0.012).min(0.32),
+            max_age: if winter {
+                (0.22 + self.combo_heat * 0.015).min(0.4)
+            } else {
+                (0.19 + self.combo_heat * 0.012).min(0.32)
+            },
             heat_at_spawn: self.combo_heat,
+            effect,
             rays,
             arc_start_rad: arc_center - arc_sweep * 0.5,
             arc_sweep_rad: arc_sweep,
@@ -210,6 +212,11 @@ impl PokeAnimator {
         let cy = HOTSPOT_Y as f32;
 
         for b in &self.bursts {
+            if b.effect == TapEffect::WINTER {
+                draw_winter_burst(&mut self.canvas, b, effect_scale);
+                continue;
+            }
+
             let heat_factor = 1.0 + b.heat_at_spawn * 0.24;
 
             let (r_col, g_col, b_col) = if b.heat_at_spawn < 2.0 {
@@ -385,6 +392,162 @@ impl PokeAnimator {
             pixel.swap(0, 2);
         }
         self.canvas.data()
+    }
+}
+
+fn winter_color(heat: f32) -> (u8, u8, u8) {
+    let t = (heat / 12.0).clamp(0.0, 1.0);
+    (255 - (135.0 * t) as u8, 255 - (65.0 * t) as u8, 255)
+}
+
+fn arm_point(cx: f32, cy: f32, dx: f32, dy: f32, along: f32, lateral: f32) -> (f32, f32) {
+    (
+        cx + dx * along - dy * lateral,
+        cy + dy * along + dx * lateral,
+    )
+}
+
+fn add_snowflake(
+    ink: &mut PathBuilder,
+    dots: &mut PathBuilder,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    rotation: f32,
+) {
+    const TAU: f32 = std::f32::consts::TAU;
+    let chevrons = [
+        (radius * 0.73, radius * 0.50, radius * 0.24),
+        (radius * 0.43, radius * 0.27, radius * 0.16),
+    ];
+
+    for arm in 0..6 {
+        let angle = rotation + arm as f32 * TAU / 6.0;
+        let dx = angle.cos();
+        let dy = angle.sin();
+
+        let (tip_x, tip_y) = arm_point(cx, cy, dx, dy, radius, 0.0);
+        ink.move_to(cx, cy);
+        ink.line_to(tip_x, tip_y);
+
+        for (chevron, inner, half_width) in chevrons {
+            let (ax, ay) = arm_point(cx, cy, dx, dy, chevron, -half_width);
+            let (bx, by) = arm_point(cx, cy, dx, dy, inner, 0.0);
+            let (ex, ey) = arm_point(cx, cy, dx, dy, chevron, half_width);
+            ink.move_to(ax, ay);
+            ink.line_to(bx, by);
+            ink.line_to(ex, ey);
+        }
+    }
+
+    dots.push_circle(cx, cy, radius * 0.11);
+}
+
+fn draw_winter_burst(canvas: &mut Pixmap, b: &ImpactBurst, effect_scale: f32) {
+    let cx = HOTSPOT_X as f32;
+    let cy = HOTSPOT_Y as f32;
+    let heat_factor = 1.0 + b.heat_at_spawn * 0.18;
+    let (r_col, g_col, b_col) = winter_color(b.heat_at_spawn);
+
+    for ray in &b.rays {
+        let local_age = b.age - ray.delay;
+        if local_age <= 0.0 {
+            continue;
+        }
+        let local_max = b.max_age - ray.delay;
+        let p = (local_age / local_max).clamp(0.0, 1.0);
+        let ease_out = 1.0 - (1.0 - p).powi(3);
+        let pop_env = (p * 5.0).min(1.0) * (1.0 - p.powi(3));
+
+        let travel = (10.0 + ease_out * 30.0 * heat_factor * ray.speed_mult) * effect_scale;
+        let drop = p * p * 26.0 * effect_scale;
+        let fx = cx + ray.angle.cos() * travel;
+        let fy = cy + ray.angle.sin() * travel + drop;
+        let radius = (9.0 + b.heat_at_spawn * 0.8) * ray.length_mult * pop_env * effect_scale;
+        if radius < 1.5 {
+            continue;
+        }
+        let rotation = ray.angle + ray.angular_vel * local_age * 2.5;
+
+        let mut ink = PathBuilder::new();
+        let mut dots = PathBuilder::new();
+        add_snowflake(&mut ink, &mut dots, fx, fy, radius, rotation);
+
+        if let Some(ink_path) = ink.finish() {
+            canvas.stroke_path(
+                &ink_path,
+                &solid_paint(0, 0, 0, 255),
+                &round_stroke((radius * 0.14).max(0.9)),
+                Transform::default(),
+                None,
+            );
+            canvas.stroke_path(
+                &ink_path,
+                &solid_paint(r_col, g_col, b_col, 255),
+                &round_stroke((radius * 0.07).max(0.5)),
+                Transform::default(),
+                None,
+            );
+        }
+
+        if let Some(dot_path) = dots.finish() {
+            canvas.fill_path(
+                &dot_path,
+                &solid_paint(0, 0, 0, 255),
+                FillRule::Winding,
+                Transform::default(),
+                None,
+            );
+            let mut core = PathBuilder::new();
+            core.push_circle(fx, fy, radius * 0.06);
+            if let Some(core_path) = core.finish() {
+                canvas.fill_path(
+                    &core_path,
+                    &solid_paint(r_col, g_col, b_col, 255),
+                    FillRule::Winding,
+                    Transform::default(),
+                    None,
+                );
+            }
+        }
+    }
+
+    let p = (b.age / b.max_age).clamp(0.0, 1.0);
+    let ease_out = 1.0 - (1.0 - p).powi(3);
+    let ring_pop = (p * 4.5).min(1.0) * (1.0 - p.powi(2));
+    if ring_pop > 0.1 {
+        let ring_r = (8.0 + ease_out * 24.0 * heat_factor) * effect_scale;
+        let mut ring = PathBuilder::new();
+        let steps = 24;
+        for s in 0..=steps {
+            let a = std::f32::consts::TAU * (s as f32 / steps as f32);
+            let px = cx + a.cos() * ring_r;
+            let py = cy + a.sin() * ring_r;
+            if s == 0 {
+                ring.move_to(px, py);
+            } else {
+                ring.line_to(px, py);
+            }
+        }
+
+        if let Some(ring_path) = ring.finish() {
+            let thickness = (2.4 + b.heat_at_spawn * 0.22).min(5.0) * ring_pop * effect_scale;
+            let alpha = (220.0 * ring_pop) as u8;
+            canvas.stroke_path(
+                &ring_path,
+                &solid_paint(0, 0, 0, alpha),
+                &round_stroke(thickness + 3.0 * effect_scale),
+                Transform::default(),
+                None,
+            );
+            canvas.stroke_path(
+                &ring_path,
+                &solid_paint(r_col, g_col, b_col, alpha),
+                &round_stroke(thickness.max(0.5)),
+                Transform::default(),
+                None,
+            );
+        }
     }
 }
 

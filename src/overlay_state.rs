@@ -1,5 +1,6 @@
 use crate::hand_art::HandStyle;
 use crate::settings::{HotkeyMap, Settings, SoundPreset};
+use crate::tap_effect::TapEffect;
 use std::collections::HashSet;
 use std::sync::Mutex;
 
@@ -9,6 +10,7 @@ pub struct OverlayStateSnapshot {
     pub presentation: bool,
     pub scale_pct: u32,
     pub hand_style: HandStyle,
+    pub tap_effect: TapEffect,
     pub sound: SoundPreset,
     pub volume: u8,
     pub hotkeys: HotkeyMap,
@@ -21,6 +23,7 @@ impl Default for OverlayStateSnapshot {
             presentation: false,
             scale_pct: 100,
             hand_style: HandStyle::default(),
+            tap_effect: TapEffect::default(),
             sound: SoundPreset::Wood,
             volume: 100,
             hotkeys: HotkeyMap::default(),
@@ -42,6 +45,7 @@ pub enum Command {
     ScaleDown,
     SetScale(u32),
     SetHand(HandStyle),
+    SetTapEffect(TapEffect),
     SetSound(SoundPreset),
     SetVolume(u8),
     SettingsLoaded(Settings),
@@ -91,6 +95,7 @@ impl OverlayState {
         Settings {
             scale_pct: snapshot.scale_pct,
             hand_style: snapshot.hand_style,
+            tap_effect: snapshot.tap_effect,
             sound: snapshot.sound,
             volume: snapshot.volume,
             hotkeys: snapshot.hotkeys,
@@ -115,11 +120,13 @@ impl OverlayState {
             }
             Command::SetScale(pct) => state.scale_pct = pct.clamp(50, 200),
             Command::SetHand(style) => state.hand_style = style,
+            Command::SetTapEffect(effect) => state.tap_effect = effect,
             Command::SetSound(preset) => state.sound = preset,
             Command::SetVolume(volume) => state.volume = volume.clamp(0, 100),
             Command::SettingsLoaded(settings) => {
                 state.scale_pct = settings.scale_pct.clamp(50, 200);
                 state.hand_style = settings.hand_style;
+                state.tap_effect = settings.tap_effect;
                 state.sound = settings.sound;
                 state.volume = settings.volume.clamp(0, 100);
                 state.hotkeys = settings.hotkeys;
@@ -135,6 +142,7 @@ mod tests {
     use crate::hand_art::HandStyle;
     use crate::platform::Hotkey;
     use crate::settings::{HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_ALT};
+    use crate::tap_effect::TapEffect;
 
     fn apply(commands: &[Command]) -> OverlayStateSnapshot {
         let state = OverlayState::new();
@@ -218,6 +226,7 @@ mod tests {
             Command::SettingsLoaded(Settings {
                 scale_pct: 175,
                 hand_style: HandStyle::GINGERBREAD,
+                tap_effect: TapEffect::WINTER,
                 sound: SoundPreset::Pop,
                 volume: 25,
                 ..Default::default()
@@ -227,6 +236,7 @@ mod tests {
         assert!(snapshot.presentation);
         assert_eq!(snapshot.scale_pct, 175);
         assert_eq!(snapshot.hand_style, HandStyle::GINGERBREAD);
+        assert_eq!(snapshot.tap_effect, TapEffect::WINTER);
         assert_eq!(snapshot.sound, SoundPreset::Pop);
         assert_eq!(snapshot.volume, 25);
     }
@@ -236,6 +246,7 @@ mod tests {
         let state = OverlayState::new();
         state.apply(Command::SetScale(135));
         state.apply(Command::SetHand(HandStyle::GINGERBREAD));
+        state.apply(Command::SetTapEffect(TapEffect::WINTER));
         state.apply(Command::SetSound(SoundPreset::Click));
         state.apply(Command::SetVolume(0));
         assert_eq!(
@@ -243,6 +254,7 @@ mod tests {
             Settings {
                 scale_pct: 135,
                 hand_style: HandStyle::GINGERBREAD,
+                tap_effect: TapEffect::WINTER,
                 sound: SoundPreset::Click,
                 volume: 0,
                 ..Default::default()
@@ -257,6 +269,16 @@ mod tests {
         assert_eq!(
             apply(&[Command::SetHand(HandStyle::from_index(9))]).hand_style,
             HandStyle::CLASSIC
+        );
+    }
+
+    #[test]
+    fn tap_effect_selection_applies() {
+        let snapshot = apply(&[Command::SetTapEffect(TapEffect::WINTER)]);
+        assert_eq!(snapshot.tap_effect, TapEffect::WINTER);
+        assert_eq!(
+            apply(&[Command::SetTapEffect(TapEffect::from_index(9))]).tap_effect,
+            TapEffect::COMIC
         );
     }
 }

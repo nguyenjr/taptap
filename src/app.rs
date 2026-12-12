@@ -62,6 +62,7 @@ impl App {
                     MenuAction::ScaleDown => Command::ScaleDown,
                     MenuAction::SetScale(pct) => Command::SetScale(pct),
                     MenuAction::SetHand(style) => Command::SetHand(style),
+                    MenuAction::SetTapEffect(effect) => Command::SetTapEffect(effect),
                     MenuAction::SetSound(preset) => Command::SetSound(preset),
                     MenuAction::SetVolume(volume) => Command::SetVolume(volume),
                     MenuAction::OpenSettings => {
@@ -146,6 +147,7 @@ impl App {
                 | Command::ScaleDown
                 | Command::SetScale(_)
                 | Command::SetHand(_)
+                | Command::SetTapEffect(_)
                 | Command::SetSound(_)
                 | Command::SetVolume(_)
         );
@@ -174,6 +176,7 @@ mod tests {
     use crate::overlay_state::OverlayState;
     use crate::platform::{Effect, Event, FakePlatform, Hotkey, MenuAction, NotifyKind};
     use crate::settings::{HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_ALT};
+    use crate::tap_effect::TapEffect;
     use std::sync::Arc;
 
     fn run(events: Vec<Event>) -> (App, Vec<Effect>) {
@@ -214,6 +217,7 @@ mod tests {
             Event::SettingsLoaded(Settings {
                 scale_pct: 175,
                 hand_style: HandStyle::GINGERBREAD,
+                tap_effect: TapEffect::WINTER,
                 sound: SoundPreset::Bell,
                 volume: 25,
                 ..Default::default()
@@ -222,6 +226,7 @@ mod tests {
         );
         assert_eq!(app.state().scale_pct, 175);
         assert_eq!(app.state().hand_style, HandStyle::GINGERBREAD);
+        assert_eq!(app.state().tap_effect, TapEffect::WINTER);
         assert_eq!(app.state().sound, SoundPreset::Bell);
         assert_eq!(app.state().volume, 25);
         assert_eq!(
@@ -257,6 +262,22 @@ mod tests {
         assert!(platform.effects.contains(&Effect::StateChanged));
         assert!(platform.effects.contains(&Effect::SaveSettings(Settings {
             hand_style: HandStyle::GINGERBREAD,
+            ..Default::default()
+        })));
+    }
+
+    #[test]
+    fn tap_effect_selection_changes_state_and_saves() {
+        let mut platform = FakePlatform::new(vec![]);
+        let mut app = App::new(Arc::new(OverlayState::new()));
+        app.handle(
+            Event::Menu(MenuAction::SetTapEffect(TapEffect::WINTER)),
+            &mut platform,
+        );
+        assert_eq!(app.state().tap_effect, TapEffect::WINTER);
+        assert!(platform.effects.contains(&Effect::StateChanged));
+        assert!(platform.effects.contains(&Effect::SaveSettings(Settings {
+            tap_effect: TapEffect::WINTER,
             ..Default::default()
         })));
     }

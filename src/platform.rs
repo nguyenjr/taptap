@@ -1,5 +1,6 @@
 use crate::hand_art::HandStyle;
 use crate::settings::{HotkeyMap, Settings, SoundPreset};
+use crate::tap_effect::TapEffect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hotkey {
@@ -37,6 +38,7 @@ pub enum MenuAction {
     ScaleDown,
     SetScale(u32),
     SetHand(HandStyle),
+    SetTapEffect(TapEffect),
     SetSound(SoundPreset),
     SetVolume(u8),
     OpenSettings,
