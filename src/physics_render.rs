@@ -177,15 +177,38 @@ impl PokeAnimator {
         });
     }
 
-    /// Advances the animation by `dt` seconds and returns true while anything is moving.
-    pub fn step(&mut self, dt: f32, user_scale: f32) -> bool {
+    /// Whether anything visible is still moving: an Impact burst alive or any
+    /// spring unsettled. Combo Heat alone is not visible motion; it keeps
+    /// decaying through [`Self::decay_heat`] without forcing frames.
+    pub fn is_animating(&self) -> bool {
+        !self.bursts.is_empty()
+            || !self.poke_spring.is_settled()
+            || !self.tilt_spring.is_settled()
+            || !self.scale_spring.is_settled()
+    }
+
+    /// Decays Combo Heat for `dt` seconds without touching the springs, so its
+    /// curve follows wall time even while the render thread is blocked.
+    pub fn decay_heat(&mut self, dt: f32) {
         self.combo_heat *= (-dt * 1.6).exp();
         if self.combo_heat < 0.05 {
             self.combo_heat = 0.0;
         }
+    }
 
+    /// Points the scale spring at the size the current Combo Heat asks for.
+    /// Call after [`Self::decay_heat`] so [`Self::is_animating`] judges the
+    /// spring against its up-to-date target.
+    pub fn retarget(&mut self, user_scale: f32) {
         let raw_target = (BASE_HAND_SCALE + self.combo_heat * 0.045) * user_scale;
         self.scale_spring.set_target(raw_target.min(1.15));
+    }
+
+    /// Advances the springs and Impact bursts by `dt` seconds and returns true
+    /// while anything is moving. Combo Heat is decayed separately by
+    /// [`Self::decay_heat`] so its curve follows wall time.
+    pub fn step(&mut self, dt: f32, user_scale: f32) -> bool {
+        self.retarget(user_scale);
 
         self.poke_spring.update(dt);
         self.tilt_spring.update(dt);
@@ -196,11 +219,7 @@ impl PokeAnimator {
         }
         self.bursts.retain(|b| b.age < b.max_age);
 
-        self.combo_heat > 0.0
-            || !self.bursts.is_empty()
-            || !self.poke_spring.is_settled()
-            || !self.tilt_spring.is_settled()
-            || !self.scale_spring.is_settled()
+        self.is_animating()
     }
 
     fn draw_impact_bursts(&mut self, effect_scale: f32) {
@@ -557,7 +576,10 @@ fn draw_winter_burst(canvas: &mut Pixmap, b: &ImpactBurst, effect_scale: f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_snowflake, hand_svg, winter_color, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y};
+    use super::{
+        add_snowflake, hand_svg, winter_color, PokeAnimator, TapEffect, CANVAS_SIZE, HOTSPOT_X,
+        HOTSPOT_Y,
+    };
     use crate::hand_art::{HandStyle, HAND_STYLES};
     use resvg::usvg::{Options, Tree};
     use tiny_skia::PathBuilder;
@@ -586,6 +608,49 @@ mod tests {
         assert!(mid.0 < 255 && mid.0 > 120);
         assert!(mid.1 < 255 && mid.1 > 190);
         assert_eq!(mid.2, 255);
+    }
+
+    #[test]
+    fn a_fresh_animator_is_at_rest_and_a_poke_starts_it() {
+        let mut animator = PokeAnimator::new();
+        assert!(!animator.is_animating());
+        animator.poke(TapEffect::COMIC);
+        assert!(animator.is_animating());
+    }
+
+    #[test]
+    fn heat_decays_on_the_wall_clock_even_without_frames() {
+        let mut animator = PokeAnimator::new();
+        animator.poke(TapEffect::COMIC);
+        let heat = animator.combo_heat;
+        animator.decay_heat(0.5);
+        assert!((animator.combo_heat - heat * (-0.8f32).exp()).abs() < 1e-6);
+        animator.decay_heat(10.0);
+        assert_eq!(animator.combo_heat, 0.0);
+    }
+
+    #[test]
+    fn steps_alone_do_not_decay_heat() {
+        let mut animator = PokeAnimator::new();
+        animator.poke(TapEffect::COMIC);
+        let heat = animator.combo_heat;
+        animator.step(0.016, 1.0);
+        assert_eq!(animator.combo_heat, heat);
+        // But a decayed heat changes the spring target the next step uses.
+        animator.decay_heat(1.0);
+        assert!(animator.combo_heat < heat);
+    }
+
+    #[test]
+    fn a_poked_animator_settles_again() {
+        let mut animator = PokeAnimator::new();
+        animator.poke(TapEffect::WINTER);
+        for _ in 0..200 {
+            animator.decay_heat(0.05);
+            animator.step(0.05, 1.0);
+        }
+        assert_eq!(animator.combo_heat, 0.0);
+        assert!(!animator.is_animating(), "everything should have settled");
     }
 
     #[test]

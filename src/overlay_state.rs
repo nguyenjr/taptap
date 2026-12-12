@@ -2,6 +2,7 @@ use crate::hand_art::HandStyle;
 use crate::settings::{HotkeyMap, Settings, SoundPreset};
 use crate::tap_effect::TapEffect;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +56,11 @@ pub enum Command {
 pub struct OverlayState {
     snapshot: Mutex<OverlayStateSnapshot>,
     seen_failures: Mutex<HashSet<String>>,
+    /// Lock-free mirror of `snapshot.active` for the mouse hook, which runs for
+    /// every mouse event system-wide and must not take the mutex on plain moves.
+    active: AtomicBool,
+    /// Bumped on every change so readers can cache the snapshot.
+    generation: AtomicU64,
 }
 
 impl Default for OverlayState {
@@ -65,10 +71,22 @@ impl Default for OverlayState {
 
 impl OverlayState {
     pub fn new() -> Self {
+        let snapshot = OverlayStateSnapshot::default();
         Self {
-            snapshot: Mutex::new(OverlayStateSnapshot::default()),
+            active: AtomicBool::new(snapshot.active),
+            snapshot: Mutex::new(snapshot),
             seen_failures: Mutex::new(HashSet::new()),
+            generation: AtomicU64::new(0),
         }
+    }
+
+    /// The Active flag without taking the mutex; for the mouse hook.
+    pub fn active(&self) -> bool {
+        self.active.load(Ordering::Relaxed)
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
 
     pub fn note_failure(&self, text: &str) -> bool {
@@ -133,12 +151,39 @@ impl OverlayState {
             }
             Command::Quit => {}
         }
+        self.active.store(state.active, Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// A reader's cached copy of the Overlay State snapshot, refreshed only when
+/// the generation counter says the state changed.
+pub struct SnapshotCache {
+    generation: u64,
+    snapshot: OverlayStateSnapshot,
+}
+
+impl SnapshotCache {
+    pub fn new(state: &OverlayState) -> Self {
+        Self {
+            generation: state.generation(),
+            snapshot: state.snapshot(),
+        }
+    }
+
+    pub fn get(&mut self, state: &OverlayState) -> OverlayStateSnapshot {
+        let generation = state.generation();
+        if generation != self.generation {
+            self.generation = generation;
+            self.snapshot = state.snapshot();
+        }
+        self.snapshot
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, OverlayState, OverlayStateSnapshot};
+    use super::{Command, OverlayState, OverlayStateSnapshot, SnapshotCache};
     use crate::hand_art::HandStyle;
     use crate::platform::Hotkey;
     use crate::settings::{HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_ALT};
@@ -270,6 +315,42 @@ mod tests {
             apply(&[Command::SetHand(HandStyle::from_index(9))]).hand_style,
             HandStyle::CLASSIC
         );
+    }
+
+    #[test]
+    fn the_active_mirror_tracks_toggles() {
+        let state = OverlayState::new();
+        assert!(state.active());
+        state.apply(Command::ToggleActive);
+        assert!(!state.active());
+        state.apply(Command::ToggleActive);
+        assert!(state.active());
+    }
+
+    #[test]
+    fn every_applied_command_advances_the_generation() {
+        let state = OverlayState::new();
+        let mut previous = state.generation();
+        for command in [
+            Command::ToggleActive,
+            Command::SetScale(120),
+            Command::SettingsLoaded(Settings::default()),
+        ] {
+            state.apply(command);
+            assert!(state.generation() > previous);
+            previous = state.generation();
+        }
+    }
+
+    #[test]
+    fn the_snapshot_cache_refreshes_after_a_state_change() {
+        let state = OverlayState::new();
+        let mut cache = SnapshotCache::new(&state);
+        assert_eq!(cache.get(&state), state.snapshot());
+        state.apply(Command::SetScale(150));
+        assert_eq!(cache.get(&state).scale_pct, 150);
+        state.apply(Command::ToggleActive);
+        assert!(!cache.get(&state).active);
     }
 
     #[test]

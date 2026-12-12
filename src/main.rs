@@ -16,7 +16,7 @@ use audio::AudioEngine;
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use hand_art::{glove_markup, HandArtParams, HandStyle, HAND_STYLES};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
-use overlay_state::{OverlayState, OverlayStateSnapshot};
+use overlay_state::{OverlayState, OverlayStateSnapshot, SnapshotCache};
 use physics_render::{PokeAnimator, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y};
 use platform::{Effect, Event, Hotkey, MenuAction, NotifyKind, Platform, HOTKEYS, HOTKEY_IDS};
 use resvg::usvg::{Options, Tree};
@@ -36,7 +36,7 @@ use tray_icon::{Icon, TrayIconBuilder};
 use windows::core::{s, w, PCSTR, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, COLORREF, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM,
-    LRESULT, POINT, RECT, SIZE, WPARAM,
+    LRESULT, POINT, RECT, SIZE, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
@@ -52,7 +52,9 @@ use windows::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, SetEvent, WaitForSingleObject,
+};
 use windows::Win32::UI::Controls::{
     GetComboBoxInfo, InitCommonControlsEx, COMBOBOXINFO, EM_SETRECT, ICC_BAR_CLASSES,
     INITCOMMONCONTROLSEX, TBM_SETPOS, TBM_SETRANGE, TBM_SETTICFREQ, TBS_AUTOTICKS,
@@ -116,12 +118,90 @@ enum InputEvent {
     PreviewClickSound(SoundPreset),
 }
 
+/// The fixed frame budget for painting the Overlay: 60 Hz.
+const FRAME_BUDGET: Duration = Duration::from_micros(16_667);
+
+/// How often `HWND_TOPMOST` is re-asserted while drawing, at most.
+const TOPMOST_PERIOD: Duration = Duration::from_secs(1);
+
+/// Safety timeout on the otherwise infinite idle wait: even a missed wake
+/// self-heals within about a second instead of freezing the Overlay.
+const IDLE_BACKSTOP: Duration = Duration::from_secs(1);
+
+/// What the render loop should do next.
+#[derive(Debug, PartialEq, Eq)]
+enum FrameDecision {
+    /// Nothing can change what is drawn; block until the wake event signals.
+    WaitForWake,
+    /// Something can change but the frame budget has not elapsed yet.
+    WaitForFrame(Duration),
+    /// Paint a frame now.
+    Paint,
+}
+
+/// Decides between painting, waiting out the frame budget, and blocking.
+/// `budget_left` is the time until the next frame is allowed, if a pace is set.
+fn frame_decision(
+    active: bool,
+    animating: bool,
+    changed: bool,
+    painted: bool,
+    budget_left: Option<Duration>,
+) -> FrameDecision {
+    if !active {
+        return FrameDecision::WaitForWake;
+    }
+    if painted && !(animating || changed) {
+        return FrameDecision::WaitForWake;
+    }
+    match budget_left {
+        Some(left) if !left.is_zero() => FrameDecision::WaitForFrame(left),
+        _ => FrameDecision::Paint,
+    }
+}
+
+/// Auto-reset Win32 event that wakes the render thread: every path that can
+/// change what the Overlay draws signals it after publishing its change.
+struct WakeEvent(HANDLE);
+
+// A kernel event handle is usable from any thread.
+unsafe impl Send for WakeEvent {}
+unsafe impl Sync for WakeEvent {}
+
+impl WakeEvent {
+    fn create() -> Self {
+        let handle = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
+            .expect("Failed to create the render wake event");
+        Self(handle)
+    }
+
+    fn signal(&self) {
+        unsafe {
+            let _ = SetEvent(self.0);
+        }
+    }
+
+    /// Blocks until signaled or `timeout_ms` elapses; true when signaled.
+    fn wait(&self, timeout_ms: u32) -> bool {
+        unsafe { WaitForSingleObject(self.0, timeout_ms) == WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for WakeEvent {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
 struct HookContext {
     state: Arc<OverlayState>,
     running: AtomicBool,
     mouse_x: AtomicI32,
     mouse_y: AtomicI32,
     input_tx: Sender<InputEvent>,
+    wake: WakeEvent,
 }
 
 static HOOK_STATE: OnceLock<Arc<HookContext>> = OnceLock::new();
@@ -134,6 +214,7 @@ impl HookContext {
             mouse_x: AtomicI32::new(initial_cursor.x),
             mouse_y: AtomicI32::new(initial_cursor.y),
             input_tx,
+            wake: WakeEvent::create(),
         }
     }
 
@@ -142,6 +223,14 @@ impl HookContext {
             self.mouse_x.load(Ordering::Relaxed),
             self.mouse_y.load(Ordering::Relaxed),
         )
+    }
+
+    fn wake(&self) {
+        self.wake.signal();
+    }
+
+    fn wait_for_wake(&self, timeout_ms: u32) -> bool {
+        self.wake.wait(timeout_ms)
     }
 }
 
@@ -762,6 +851,8 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
         let hook_struct = *(lparam.0 as *const MSLLHOOKSTRUCT);
         ctx.mouse_x.store(hook_struct.pt.x, Ordering::Relaxed);
         ctx.mouse_y.store(hook_struct.pt.y, Ordering::Relaxed);
+        // The position is published; wake the render thread so it can follow.
+        ctx.wake();
 
         let msg = wparam.0 as u32;
         let animation = if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK {
@@ -775,7 +866,7 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
         };
 
         if let Some(animation) = animation {
-            if ctx.state.snapshot().active {
+            if ctx.state.active() {
                 let _ = ctx.input_tx.try_send(animation);
             }
             if ctx.state.suppresses_clicks()
@@ -2209,32 +2300,24 @@ fn run_render_thread(
         };
 
         let mut last_tick = Instant::now();
-        let mut frame_count: u32 = 0;
         let mut profiler = profile_enabled().then(FrameProfiler::default);
         let mut painted = false;
         let mut last_position = (i32::MIN, i32::MIN);
-        let mut last_hand = HandStyle::default();
-        let mut last_scale = u32::MAX;
+        let mut last_snapshot: Option<OverlayStateSnapshot> = None;
         let mut last_dpi: Option<(HMONITOR, f32)> = None;
+        let mut last_topmost: Option<Instant> = None;
+        let mut last_heat_tick = Instant::now();
+        let mut next_frame: Option<Instant> = None;
+        let mut snapshot_cache = SnapshotCache::new(&ctx.state);
 
         while ctx.running.load(Ordering::Relaxed) {
             let now = Instant::now();
-            let dt = (now - last_tick).as_secs_f32().min(0.05);
-            last_tick = now;
-            if let Some(profiler) = &mut profiler {
-                profiler.record(dt);
-                if profiler.should_summarize() {
-                    let line = profiler.summarize();
-                    write_profile_summary(&line);
-                }
-            }
+            let snapshot = snapshot_cache.get(&ctx.state);
 
             let mut force_topmost = false;
-
             while let Ok(ev) = rx.try_recv() {
                 match ev {
                     InputEvent::LeftDown => {
-                        let snapshot = ctx.state.snapshot();
                         animator.poke(snapshot.tap_effect);
                         audio.play_poke(animator.combo_heat, snapshot.sound, snapshot.volume);
                         force_topmost = true;
@@ -2247,27 +2330,26 @@ fn run_render_thread(
                         force_topmost = true;
                     }
                     InputEvent::PreviewClickSound(preset) => {
-                        let volume = ctx.state.snapshot().volume;
-                        audio.play_poke(0.0, preset, volume);
+                        audio.play_poke(0.0, preset, snapshot.volume);
                     }
                 }
             }
 
-            let snapshot = ctx.state.snapshot();
-            if !snapshot.active {
-                std::thread::sleep(Duration::from_millis(16));
-                continue;
-            }
+            // Combo Heat follows wall time, not frames, so it keeps decaying
+            // through blocked waits; only the Hand's look depends on it.
+            animator.decay_heat((now - last_heat_tick).as_secs_f32());
+            last_heat_tick = now;
+            animator.retarget(snapshot.scale_pct as f32 / 100.0);
 
             let (mx, my) = ctx.mouse_position();
-            let user_scale = snapshot.scale_pct as f32 / 100.0;
-            let animating = animator.step(dt, user_scale);
-            let changed = (mx, my) != last_position
-                || snapshot.hand_style != last_hand
-                || snapshot.scale_pct != last_scale;
+            let changed = (mx, my) != last_position || last_snapshot != Some(snapshot);
+            let budget_left = next_frame.map(|deadline| deadline.saturating_duration_since(now));
+            let animating = snapshot.active && animator.is_animating();
 
-            frame_count = frame_count.wrapping_add(1);
-            if force_topmost || frame_count.is_multiple_of(10) {
+            // Topmost on input happens at once, even when the paint is paced;
+            // otherwise it is re-asserted at most once per second while drawing.
+            if snapshot.active && force_topmost {
+                last_topmost = Some(now);
                 let _ = SetWindowPos(
                     hwnd,
                     HWND_TOPMOST,
@@ -2279,14 +2361,53 @@ fn run_render_thread(
                 );
             }
 
-            if painted && !(animating || changed || force_topmost) {
-                std::thread::sleep(Duration::from_millis(8));
-                continue;
+            match frame_decision(snapshot.active, animating, changed, painted, budget_left) {
+                FrameDecision::WaitForWake => {
+                    // Nothing to draw: block until the wake event signals.
+                    // Every path that can change what is drawn signals it, so
+                    // no wake is missed; the backstop only guards against a
+                    // bug in one of those paths.
+                    summarize_profile(&mut profiler);
+                    next_frame = None;
+                    ctx.wait_for_wake(IDLE_BACKSTOP.as_millis() as u32);
+                    // Reset the animation clock so the next step uses a
+                    // sensible dt, however long the wait was.
+                    last_tick = Instant::now();
+                    continue;
+                }
+                FrameDecision::WaitForFrame(left) => {
+                    ctx.wait_for_wake(left.as_millis().max(1) as u32);
+                    continue;
+                }
+                FrameDecision::Paint => {}
             }
+
+            // At most once per second while drawing; never while blocked.
+            let topmost_due = last_topmost.is_none_or(|since| since.elapsed() >= TOPMOST_PERIOD);
+            if topmost_due {
+                last_topmost = Some(now);
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING,
+                );
+            }
+
+            // A frame is due. Advance the animation to now, then draw it.
+            let frame_start = Instant::now();
+            let dt = (now - last_tick).as_secs_f32().min(0.05);
+            last_tick = now;
+            animator.step(dt, snapshot.scale_pct as f32 / 100.0);
+            next_frame = Some(frame_start + FRAME_BUDGET);
+            summarize_profile(&mut profiler);
+
             painted = true;
             last_position = (mx, my);
-            last_hand = snapshot.hand_style;
-            last_scale = snapshot.scale_pct;
+            last_snapshot = Some(snapshot);
 
             let dpi_scale = {
                 let monitor = MonitorFromPoint(POINT { x: mx, y: my }, MONITOR_DEFAULTTONEAREST);
@@ -2299,6 +2420,7 @@ fn run_render_thread(
                     }
                 }
             };
+            let user_scale = snapshot.scale_pct as f32 / 100.0;
             let pixels = animator.render_bgra(dpi_scale, user_scale, snapshot.hand_style);
 
             std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits_ptr as *mut u8, pixels.len());
@@ -2324,11 +2446,24 @@ fn run_render_thread(
                 Some(&blend),
                 ULW_ALPHA,
             );
-
-            std::thread::sleep(Duration::from_millis(8));
+            if let Some(profiler) = &mut profiler {
+                // The interval since the previous frame, as before the change,
+                // so achieved fps stays comparable with the baseline.
+                profiler.record(dt);
+            }
         }
     }
     drop(resources);
+}
+
+/// Flushes the profiler's batch; the frame durations are recorded when drawn.
+fn summarize_profile(profiler: &mut Option<FrameProfiler>) {
+    if let Some(profiler) = profiler {
+        if profiler.should_summarize() {
+            let line = profiler.summarize();
+            write_profile_summary(&line);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -2912,6 +3047,8 @@ impl Platform for Win32Platform {
             }
             Effect::StopRenderThread => {
                 self.hook_ctx.running.store(false, Ordering::SeqCst);
+                // The render thread may be blocked with no timeout.
+                self.hook_ctx.wake();
                 if let Some(handle) = self.render_thread.take() {
                     let _ = handle.join();
                 }
@@ -2923,6 +3060,8 @@ impl Platform for Win32Platform {
             }
             Effect::RestoreSystemCursors => cursor::restore_system_cursors(),
             Effect::StateChanged => {
+                // Overlay State changed; let the render thread re-read it.
+                self.hook_ctx.wake();
                 let snapshot = self.state.snapshot();
                 if snapshot.presentation && !PRESENTATION_HOTKEY_REGISTERED.load(Ordering::SeqCst) {
                     self.pending.push_back(Event::PresentationUnavailable);
@@ -2963,6 +3102,7 @@ impl Platform for Win32Platform {
                     .hook_ctx
                     .input_tx
                     .send(InputEvent::PreviewClickSound(preset));
+                self.hook_ctx.wake();
             }
             Effect::OpenSettings => {
                 let Some((class_name, instance)) = self.window_class else {
@@ -3434,6 +3574,47 @@ mod tests {
         assert!(profiler.should_summarize());
         assert!(profiler.summarize().starts_with("frames=600"));
         assert!(!profiler.should_summarize(), "summarize drains the samples");
+    }
+
+    #[test]
+    fn an_inactive_overlay_blocks_with_no_timeout() {
+        assert_eq!(
+            frame_decision(false, true, true, true, Some(Duration::from_millis(5))),
+            FrameDecision::WaitForWake
+        );
+    }
+
+    #[test]
+    fn a_settled_scene_blocks_with_no_timeout() {
+        assert_eq!(
+            frame_decision(true, false, false, true, Some(Duration::from_millis(5))),
+            FrameDecision::WaitForWake
+        );
+        // The first frame always paints, even with nothing moving.
+        assert_eq!(
+            frame_decision(true, false, false, false, None),
+            FrameDecision::Paint
+        );
+    }
+
+    #[test]
+    fn motion_or_change_paints_but_respects_the_frame_budget() {
+        assert_eq!(
+            frame_decision(true, true, false, true, None),
+            FrameDecision::Paint
+        );
+        assert_eq!(
+            frame_decision(true, false, true, true, None),
+            FrameDecision::Paint
+        );
+        assert_eq!(
+            frame_decision(true, true, false, true, Some(Duration::from_millis(4))),
+            FrameDecision::WaitForFrame(Duration::from_millis(4))
+        );
+        assert_eq!(
+            frame_decision(true, true, false, true, Some(Duration::ZERO)),
+            FrameDecision::Paint
+        );
     }
 
     #[test]
