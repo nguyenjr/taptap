@@ -9,6 +9,7 @@ mod physics_render;
 mod platform;
 mod settings;
 mod spring;
+mod tap_effect;
 
 use app::App;
 use audio::AudioEngine;
@@ -29,6 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use tap_effect::{TapEffect, TAP_EFFECTS};
 use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 use tray_icon::{Icon, TrayIconBuilder};
 use windows::core::{s, w, PCSTR, PCWSTR, PWSTR};
@@ -447,6 +449,7 @@ enum MenuGroup {
     Root,
     HandSize,
     HandStyle,
+    TapEffect,
     ClickSound,
     Volume,
 }
@@ -467,6 +470,7 @@ impl MenuBinding {
         }
         match self.action {
             MenuAction::SetHand(style) => style.binding().label.to_string(),
+            MenuAction::SetTapEffect(effect) => effect.binding().label.to_string(),
             _ => self.label.expect("menu item has a label").to_string(),
         }
     }
@@ -645,6 +649,18 @@ fn menu_bindings() -> Vec<MenuBinding> {
             action: MenuAction::SetHand(hand),
             group: MenuGroup::HandStyle,
             checked: hand == HandStyle::CLASSIC,
+        });
+    }
+
+    for (index, effect) in TAP_EFFECTS.iter().enumerate() {
+        let tap_effect = TapEffect::from_index(index as u8);
+        bindings.push(MenuBinding {
+            id: effect.menu_id,
+            label: None,
+            hotkey: None,
+            action: MenuAction::SetTapEffect(tap_effect),
+            group: MenuGroup::TapEffect,
+            checked: tap_effect == TapEffect::default(),
         });
     }
     bindings
@@ -1135,6 +1151,7 @@ const ID_CLOSE: usize = 2001;
 const ID_RESTORE_DEFAULTS: usize = 2004;
 const ID_STYLE_COMBO: usize = 2100;
 const ID_SOUND_COMBO: usize = 2101;
+const ID_EFFECT_COMBO: usize = 2102;
 const ID_HOTKEY_BASE: usize = 2300;
 const ID_SIZE_SLIDER: usize = 2401;
 const ID_VOLUME_SLIDER: usize = 2402;
@@ -1201,10 +1218,12 @@ fn settings_intent(id: usize, notification: usize) -> SettingsIntent {
         ID_RESTORE_DEFAULTS if notification == BN_CLICKED as usize => {
             SettingsIntent::RestoreDefaults
         }
-        ID_STYLE_COMBO | ID_SOUND_COMBO if notification == CBN_DROPDOWN as usize => {
+        ID_STYLE_COMBO | ID_SOUND_COMBO | ID_EFFECT_COMBO
+            if notification == CBN_DROPDOWN as usize =>
+        {
             SettingsIntent::ResizeDropdown(id)
         }
-        ID_STYLE_COMBO | ID_SOUND_COMBO => SettingsIntent::ReadControls,
+        ID_STYLE_COMBO | ID_SOUND_COMBO | ID_EFFECT_COMBO => SettingsIntent::ReadControls,
         ID_SIZE_LABEL | ID_VOLUME_LABEL if notification == EN_KILLFOCUS as usize => {
             SettingsIntent::CommitEdit(id)
         }
@@ -1229,6 +1248,7 @@ struct SettingsDialog {
     draft: Settings,
     style_combo: HWND,
     sound_combo: HWND,
+    effect_combo: HWND,
     hotkey_items: Vec<(Hotkey, HWND)>,
     child_hwnds: Vec<HWND>,
     groupbox_hwnds: Vec<HWND>,
@@ -1272,7 +1292,7 @@ impl SettingsDialog {
                 left: 0,
                 top: 0,
                 right: scale(600),
-                bottom: scale(560),
+                bottom: scale(600),
             };
             AdjustWindowRectEx(&mut rect, style, false, ex_style)
                 .map_err(|error| format!("Could not size Settings window: {error:?}"))?;
@@ -1374,7 +1394,7 @@ impl SettingsDialog {
                 16,
                 16,
                 568,
-                112,
+                152,
                 0,
             );
             child(
@@ -1438,13 +1458,42 @@ impl SettingsDialog {
                 24,
                 ID_SIZE_LABEL,
             );
+            child(
+                w!("Static"),
+                "Tap Effect",
+                WINDOW_STYLE::default(),
+                32,
+                124,
+                110,
+                20,
+                0,
+            );
+            let effect_combo = child(
+                w!("ComboBox"),
+                "",
+                WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
+                152,
+                118,
+                300,
+                24,
+                ID_EFFECT_COMBO,
+            );
+            for effect in TAP_EFFECTS {
+                let label = wide_text(effect.label);
+                SendMessageW(
+                    effect_combo,
+                    CB_ADDSTRING,
+                    WPARAM(0),
+                    LPARAM(label.as_ptr() as isize),
+                );
+            }
 
             child(
                 w!("Button"),
                 "Sound",
                 WINDOW_STYLE(BS_GROUPBOX as u32),
                 16,
-                140,
+                180,
                 568,
                 112,
                 0,
@@ -1454,7 +1503,7 @@ impl SettingsDialog {
                 "Click Sound",
                 WINDOW_STYLE::default(),
                 32,
-                168,
+                208,
                 110,
                 20,
                 0,
@@ -1464,7 +1513,7 @@ impl SettingsDialog {
                 "",
                 WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
                 152,
-                162,
+                202,
                 300,
                 24,
                 ID_SOUND_COMBO,
@@ -1488,7 +1537,7 @@ impl SettingsDialog {
                 "Volume",
                 WINDOW_STYLE::default(),
                 32,
-                208,
+                248,
                 110,
                 20,
                 0,
@@ -1498,7 +1547,7 @@ impl SettingsDialog {
                 "",
                 WINDOW_STYLE(TBS_AUTOTICKS),
                 152,
-                202,
+                242,
                 300,
                 24,
                 ID_VOLUME_SLIDER,
@@ -1508,7 +1557,7 @@ impl SettingsDialog {
                 "100%",
                 edit_style,
                 464,
-                202,
+                242,
                 104,
                 24,
                 ID_VOLUME_LABEL,
@@ -1519,7 +1568,7 @@ impl SettingsDialog {
                 "Hotkeys",
                 WINDOW_STYLE(BS_GROUPBOX as u32),
                 16,
-                264,
+                304,
                 568,
                 200,
                 0,
@@ -1531,7 +1580,7 @@ impl SettingsDialog {
                     binding.plain_label(),
                     WINDOW_STYLE::default(),
                     32,
-                    292 + (index as i32) * 32,
+                    332 + (index as i32) * 32,
                     180,
                     22,
                     0,
@@ -1541,7 +1590,7 @@ impl SettingsDialog {
                     "",
                     WINDOW_STYLE(BS_PUSHBUTTON as u32),
                     232,
-                    290 + (index as i32) * 32,
+                    330 + (index as i32) * 32,
                     180,
                     24,
                     ID_HOTKEY_BASE + index,
@@ -1553,7 +1602,7 @@ impl SettingsDialog {
                 "",
                 WINDOW_STYLE::default(),
                 16,
-                476,
+                516,
                 400,
                 20,
                 ID_WARNING,
@@ -1563,7 +1612,7 @@ impl SettingsDialog {
                 "Restore defaults",
                 WINDOW_STYLE(BS_PUSHBUTTON as u32),
                 312,
-                512,
+                552,
                 128,
                 28,
                 ID_RESTORE_DEFAULTS,
@@ -1573,7 +1622,7 @@ impl SettingsDialog {
                 "Close",
                 WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
                 456,
-                512,
+                552,
                 128,
                 28,
                 ID_CLOSE,
@@ -1599,6 +1648,7 @@ impl SettingsDialog {
                 draft: original,
                 style_combo,
                 sound_combo,
+                effect_combo,
                 hotkey_items,
                 child_hwnds,
                 groupbox_hwnds,
@@ -1823,6 +1873,12 @@ impl SettingsDialog {
                 WPARAM(self.draft.sound.as_u8() as usize),
                 LPARAM(0),
             );
+            SendMessageW(
+                self.effect_combo,
+                CB_SETCURSEL,
+                WPARAM(self.draft.tap_effect.as_index()),
+                LPARAM(0),
+            );
         }
         for (hotkey, hwnd) in &self.hotkey_items {
             Self::set_text(*hwnd, &format_hotkey_spec(self.draft.hotkeys.spec(*hotkey)));
@@ -1838,6 +1894,10 @@ impl SettingsDialog {
             let index = SendMessageW(self.sound_combo, CB_GETCURSEL, WPARAM(0), LPARAM(0));
             if index.0 >= 0 {
                 self.draft.sound = SoundPreset::from_u8(index.0 as u8);
+            }
+            let index = SendMessageW(self.effect_combo, CB_GETCURSEL, WPARAM(0), LPARAM(0));
+            if index.0 >= 0 {
+                self.draft.tap_effect = TapEffect::from_index(index.0 as u8);
             }
             let slider = SendMessageW(self.size_slider, 1024u32, WPARAM(0), LPARAM(0));
             self.draft.scale_pct = (slider.0 as u32).clamp(50, 200);
@@ -1893,7 +1953,7 @@ impl SettingsDialog {
 
         for &hwnd in &self.child_hwnds {
             allow_dark_mode(hwnd, dark);
-            if hwnd == self.style_combo || hwnd == self.sound_combo {
+            if hwnd == self.style_combo || hwnd == self.sound_combo || hwnd == self.effect_combo {
                 set_window_theme(hwnd, combo_subapp, subid);
                 let mut info = COMBOBOXINFO {
                     cbSize: std::mem::size_of::<COMBOBOXINFO>() as u32,
@@ -2101,13 +2161,13 @@ fn run_render_thread(
             while let Ok(ev) = rx.try_recv() {
                 match ev {
                     InputEvent::LeftDown => {
-                        animator.trigger_click(true);
                         let snapshot = ctx.state.snapshot();
+                        animator.poke(snapshot.tap_effect);
                         audio.play_poke(animator.combo_heat, snapshot.sound, snapshot.volume);
                         force_topmost = true;
                     }
                     InputEvent::LeftUp => {
-                        animator.trigger_click(false);
+                        animator.release();
                         force_topmost = true;
                     }
                     InputEvent::RightEvent => {
@@ -2220,6 +2280,7 @@ struct TrayControls {
     hotkey_items: Vec<(Hotkey, TrayHotkeyItem)>,
     size_items: Vec<(u32, CheckMenuItem)>,
     hand_items: Vec<(HandStyle, CheckMenuItem)>,
+    effect_items: Vec<(TapEffect, CheckMenuItem)>,
     sound_items: Vec<(SoundPreset, CheckMenuItem)>,
     volume_items: Vec<(u8, CheckMenuItem)>,
 }
@@ -2233,6 +2294,9 @@ impl TrayControls {
         }
         for (style, item) in &self.hand_items {
             item.set_checked(*style == snapshot.hand_style);
+        }
+        for (effect, item) in &self.effect_items {
+            item.set_checked(*effect == snapshot.tap_effect);
         }
         for (preset, item) in &self.sound_items {
             item.set_checked(*preset == snapshot.sound);
@@ -2298,6 +2362,19 @@ fn create_tray_icon() -> TrayControls {
         let _ = hand_submenu.append(item);
     }
 
+    let effect_submenu = Submenu::new("Tap Effect", true);
+    let effect_items: Vec<(TapEffect, CheckMenuItem)> = bindings
+        .iter()
+        .filter(|binding| binding.group == MenuGroup::TapEffect)
+        .filter_map(|binding| match binding.action {
+            MenuAction::SetTapEffect(effect) => Some((effect, check_item(binding.action))),
+            _ => None,
+        })
+        .collect();
+    for (_, item) in &effect_items {
+        let _ = effect_submenu.append(item);
+    }
+
     let sound_submenu = Submenu::new("Click Sound", true);
     let sound_items: Vec<(SoundPreset, CheckMenuItem)> = bindings
         .iter()
@@ -2345,6 +2422,7 @@ fn create_tray_icon() -> TrayControls {
 
     let _ = menu.append(&size_submenu);
     let _ = menu.append(&hand_submenu);
+    let _ = menu.append(&effect_submenu);
     let _ = menu.append(&sound_submenu);
     let _ = menu.append(&volume_submenu);
     let _ = menu.append(&PredefinedMenuItem::separator());
@@ -2378,6 +2456,7 @@ fn create_tray_icon() -> TrayControls {
         hotkey_items,
         size_items,
         hand_items,
+        effect_items,
         sound_items,
         volume_items,
     }
@@ -2512,10 +2591,11 @@ impl Win32Platform {
                     return SettingsMessage::Event(dialog.restore_defaults())
                 }
                 SettingsIntent::ResizeDropdown(id) => {
-                    let combo = if id == ID_STYLE_COMBO {
-                        dialog.style_combo
-                    } else {
-                        dialog.sound_combo
+                    let combo = match id {
+                        ID_STYLE_COMBO => dialog.style_combo,
+                        ID_SOUND_COMBO => dialog.sound_combo,
+                        ID_EFFECT_COMBO => dialog.effect_combo,
+                        _ => unreachable!("ResizeDropdown only targets combo boxes"),
                     };
                     resize_combo_dropdown(combo);
                     return SettingsMessage::Handled;
@@ -3085,6 +3165,14 @@ mod tests {
             SettingsIntent::ReadControls
         );
         assert_eq!(
+            settings_intent(ID_EFFECT_COMBO, CBN_DROPDOWN as usize),
+            SettingsIntent::ResizeDropdown(ID_EFFECT_COMBO)
+        );
+        assert_eq!(
+            settings_intent(ID_EFFECT_COMBO, CBN_SELCHANGE as usize),
+            SettingsIntent::ReadControls
+        );
+        assert_eq!(
             settings_intent(ID_SIZE_LABEL, EN_KILLFOCUS as usize),
             SettingsIntent::CommitEdit(ID_SIZE_LABEL)
         );
@@ -3245,6 +3333,20 @@ mod tests {
                     && binding.action == action
                     && binding.id == style.menu_id
                     && binding.label() == style.label
+            }));
+        }
+    }
+
+    #[test]
+    fn every_tap_effect_has_a_menu_binding() {
+        let bindings = menu_bindings();
+        for (index, effect) in TAP_EFFECTS.iter().enumerate() {
+            let action = MenuAction::SetTapEffect(TapEffect::from_index(index as u8));
+            assert!(bindings.iter().any(|binding| {
+                binding.group == MenuGroup::TapEffect
+                    && binding.action == action
+                    && binding.id == effect.menu_id
+                    && binding.label() == effect.label
             }));
         }
     }

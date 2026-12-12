@@ -1,5 +1,6 @@
 use crate::hand_art::HandStyle;
 use crate::platform::{Hotkey, HOTKEYS};
+use crate::tap_effect::TapEffect;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -213,6 +214,7 @@ impl SoundPreset {
 pub struct Settings {
     pub scale_pct: u32,
     pub hand_style: HandStyle,
+    pub tap_effect: TapEffect,
     pub sound: SoundPreset,
     pub volume: u8,
     pub hotkeys: HotkeyMap,
@@ -223,6 +225,7 @@ impl Default for Settings {
         Self {
             scale_pct: 100,
             hand_style: HandStyle::default(),
+            tap_effect: TapEffect::default(),
             sound: SoundPreset::Wood,
             volume: 100,
             hotkeys: HotkeyMap::default(),
@@ -254,6 +257,16 @@ fn parse_hand_style(value: &str, settings: &mut Settings) {
 
 fn format_hand_style(settings: &Settings) -> String {
     settings.hand_style.binding().id.to_string()
+}
+
+fn parse_tap_effect(value: &str, settings: &mut Settings) {
+    if let Some(effect) = TapEffect::from_id(&value.trim().to_ascii_lowercase()) {
+        settings.tap_effect = effect;
+    }
+}
+
+fn format_tap_effect(settings: &Settings) -> String {
+    settings.tap_effect.binding().id.to_string()
 }
 
 fn parse_sound(value: &str, settings: &mut Settings) {
@@ -391,6 +404,11 @@ const FIELDS: &[Field] = &[
         format: format_hand_style,
     },
     Field {
+        key: "tap_effect",
+        parse: parse_tap_effect,
+        format: format_tap_effect,
+    },
+    Field {
         key: "sound",
         parse: parse_sound,
         format: format_sound,
@@ -509,6 +527,7 @@ mod tests {
     };
     use crate::hand_art::HandStyle;
     use crate::platform::Hotkey;
+    use crate::tap_effect::TapEffect;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -772,20 +791,30 @@ mod tests {
     }
 
     #[test]
-    fn hand_style_and_jingle_sound_round_trip() {
+    fn hand_style_tap_effect_and_jingle_sound_round_trip() {
         let dir = TempDir::new();
         let file = dir.file();
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, "hand_style=gingerbread\nsound=jingle\n").unwrap();
+        fs::write(
+            &file,
+            "hand_style=gingerbread\ntap_effect=winter\nsound=jingle\n",
+        )
+        .unwrap();
         let settings = Settings::load_from(&file).unwrap();
         assert_eq!(settings.hand_style, HandStyle::GINGERBREAD);
+        assert_eq!(settings.tap_effect, TapEffect::WINTER);
         assert_eq!(settings.sound, SoundPreset::JingleBell);
         settings.save_to(&file).unwrap();
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
-            "scale_pct=100\nhand_style=gingerbread\nsound=jingle\nvolume=100\nhotkey_toggle_active=6:80\nhotkey_toggle_presentation=6:77\nhotkey_scale_up=6:187\nhotkey_scale_down=6:189\nhotkey_quit=6:81\n"
+            "scale_pct=100\nhand_style=gingerbread\ntap_effect=winter\nsound=jingle\nvolume=100\nhotkey_toggle_active=6:80\nhotkey_toggle_presentation=6:77\nhotkey_scale_up=6:187\nhotkey_scale_down=6:189\nhotkey_quit=6:81\n"
         );
-        fs::write(&file, "hand_style=unknown\n").unwrap();
+        fs::write(&file, "tap_effect=Winter\n").unwrap();
+        assert_eq!(
+            Settings::load_from(&file).unwrap().tap_effect,
+            TapEffect::WINTER
+        );
+        fs::write(&file, "hand_style=unknown\ntap_effect=unknown\n").unwrap();
         assert_eq!(Settings::load_from(&file).unwrap(), Settings::default());
         assert_eq!(SoundPreset::from_u8(4), SoundPreset::JingleBell);
     }

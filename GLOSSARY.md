@@ -5,7 +5,7 @@ TapTap replaces the Windows pointer with an animated hand. This glossary names t
 ## Language
 
 **Overlay State**:
-The current combination of Active, Presentation Mode, Hand Style, Hand Size, Click Sound, Volume and Global Hotkeys that governs how the Overlay behaves.
+The current combination of Active, Presentation Mode, Hand Style, Hand Size, Tap Effect, Click Sound, Volume and Global Hotkeys that governs how the Overlay behaves.
 _Avoid_: AppState, runtime state, settings snapshot
 
 **Global Hotkeys**:
@@ -41,8 +41,20 @@ The buildup from rapid Pokes that makes the Hand's animation and sound more inte
 _Avoid_: Heat, combo meter, streak
 
 **Impact**:
-The comic-book rays and arcs drawn around the fingertip during a Poke.
+The visual drawn around the fingertip during a Poke, shaped by the Tap Effect.
 _Avoid_: Burst, effect, ray
+
+**Tap Effect**:
+The selectable style of Impact drawn during a Poke.
+_Avoid_: Effect, particle, theme
+
+**Comic**:
+The default Tap Effect: cartoon rays and shockwave arcs.
+_Avoid_: Rays, burst
+
+**Winter**:
+A Tap Effect that draws outlined snowflakes and a frost ring instead of rays.
+_Avoid_: Snow, snowflake effect
 
 **Click Sound**:
 The sound played when the Hand Pokes.
