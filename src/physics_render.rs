@@ -485,11 +485,6 @@ fn draw_winter_burst(canvas: &mut Pixmap, b: &ImpactBurst, effect_scale: f32) {
         }
         let rotation = shard.angle + shard.angular_vel * local_age * 2.5;
 
-        let alpha = (255.0 * (1.0 - p)).clamp(0.0, 255.0) as u8;
-        if alpha < 8 {
-            continue;
-        }
-
         let mut ink = PathBuilder::new();
         let mut dots = PathBuilder::new();
         add_snowflake(&mut ink, &mut dots, fx, fy, radius, rotation);
@@ -501,14 +496,14 @@ fn draw_winter_burst(canvas: &mut Pixmap, b: &ImpactBurst, effect_scale: f32) {
                 (r_col, g_col, b_col),
                 (radius * 0.14).max(0.9),
                 (radius * 0.07).max(0.5),
-                alpha,
+                255,
             );
         }
 
         if let Some(dot_path) = dots.finish() {
             canvas.fill_path(
                 &dot_path,
-                &solid_paint(0, 0, 0, alpha),
+                &solid_paint(0, 0, 0, 255),
                 FillRule::Winding,
                 Transform::default(),
                 None,
@@ -518,7 +513,7 @@ fn draw_winter_burst(canvas: &mut Pixmap, b: &ImpactBurst, effect_scale: f32) {
             if let Some(core_path) = core.finish() {
                 canvas.fill_path(
                     &core_path,
-                    &solid_paint(r_col, g_col, b_col, alpha),
+                    &solid_paint(r_col, g_col, b_col, 255),
                     FillRule::Winding,
                     Transform::default(),
                     None,
