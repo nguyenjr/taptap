@@ -91,9 +91,9 @@ sound=wood
 volume=100
 hotkey_toggle_active=6:80
 hotkey_toggle_presentation=6:77
+hotkey_quit=6:81
 hotkey_scale_up=6:187
 hotkey_scale_down=6:189
-hotkey_quit=6:81
 ```
 
 Missing or invalid values fall back to the defaults (`100`, `classic`, `comic`, `wood`, `100`, and the default hotkeys); unknown keys are ignored. `hand_style` accepts `classic` or `gingerbread`; `tap_effect` accepts `comic` or `winter`; `sound` also accepts `jingle`. Set `volume=0` (or pick **Off** in the tray) for silence. Hotkey values are `<modifiers>:<virtual-key>` in decimal, where modifiers are Alt `1`, Control `2`, Shift `4` and Win `8` combined; the Settings window writes these for you.

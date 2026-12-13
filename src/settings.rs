@@ -178,81 +178,72 @@ pub fn format_hotkey_spec(spec: HotkeySpec) -> String {
 pub struct SoundPreset(u8);
 
 impl SoundPreset {
-    pub const WOOD: Self = Self(0);
-    #[cfg(test)]
-    pub const CLICK: Self = Self(1);
-    #[cfg(test)]
-    pub const BELL: Self = Self(2);
-    #[cfg(test)]
-    pub const POP: Self = Self(3);
-    #[cfg(test)]
-    pub const JINGLE: Self = Self(4);
-
-    pub fn from_index(index: u8) -> Self {
-        if (index as usize) < SOUNDS.len() {
-            Self(index)
-        } else {
-            Self::default()
-        }
+    /// A Click Sound by its position in [`CLICK_SOUNDS`].
+    ///
+    /// Callers take the index from the registry itself (menu rows, combo-box
+    /// items, WAV buffers). An index outside the registry means the caller and
+    /// the registry disagree, so it is `None` instead of silently playing
+    /// Wood; only the Settings window turns a stale combo-box selection back
+    /// into the default sound, deliberately.
+    pub fn from_index(index: usize) -> Option<Self> {
+        (index < CLICK_SOUNDS.len()).then_some(Self(index as u8))
     }
 
+    /// A Click Sound by its settings-file id. An unknown id is `None`; the
+    /// settings parser keeps the current value for it.
     pub fn from_id(id: &str) -> Option<Self> {
-        SOUNDS
+        CLICK_SOUNDS
             .iter()
             .position(|binding| binding.id == id)
-            .map(|index| Self(index as u8))
+            .and_then(Self::from_index)
     }
 
-    pub fn as_u8(self) -> u8 {
-        Self::from_index(self.0).0
-    }
-
+    /// The registry index. A preset is only built from a registry row or a
+    /// checked index, so it is always in range.
     pub fn as_index(self) -> usize {
-        self.as_u8() as usize
+        debug_assert!((self.0 as usize) < CLICK_SOUNDS.len());
+        self.0 as usize
     }
 
-    pub fn binding(self) -> &'static SoundBinding {
-        &SOUNDS[self.as_index()]
-    }
-
-    pub fn from_u8(value: u8) -> Self {
-        Self::from_index(value)
+    pub fn binding(self) -> &'static ClickSoundBinding {
+        &CLICK_SOUNDS[self.as_index()]
     }
 }
 
-pub struct SoundBinding {
+pub struct ClickSoundBinding {
     pub id: &'static str,
     pub menu_id: &'static str,
     pub label: &'static str,
     pub wav: fn() -> Vec<u8>,
 }
 
-pub const SOUNDS: &[SoundBinding] = &[
-    SoundBinding {
+/// Append-only: the first row is the default Click Sound (`SoundPreset::default`).
+pub const CLICK_SOUNDS: &[ClickSoundBinding] = &[
+    ClickSoundBinding {
         id: "wood",
         menu_id: "sound-wood",
         label: "Wood Knock",
         wav: crate::audio::wood_wav,
     },
-    SoundBinding {
+    ClickSoundBinding {
         id: "click",
         menu_id: "sound-click",
         label: "Click",
         wav: crate::audio::click_wav,
     },
-    SoundBinding {
+    ClickSoundBinding {
         id: "bell",
         menu_id: "sound-bell",
         label: "Bell",
         wav: crate::audio::bell_wav,
     },
-    SoundBinding {
+    ClickSoundBinding {
         id: "pop",
         menu_id: "sound-pop",
         label: "Pop",
         wav: crate::audio::pop_wav,
     },
-    SoundBinding {
+    ClickSoundBinding {
         id: "jingle",
         menu_id: "sound-jingle",
         label: "Jingle Bell",
@@ -276,7 +267,7 @@ impl Default for Settings {
             scale_pct: 100,
             hand_style: HandStyle::default(),
             tap_effect: TapEffect::default(),
-            sound: SoundPreset::WOOD,
+            sound: SoundPreset::default(),
             volume: 100,
             hotkeys: HotkeyMap::default(),
         }
@@ -422,7 +413,7 @@ fn format_hotkey_field(settings: &Settings, hotkey: Hotkey) -> String {
     format!("{}:{}", spec.mods.bits(), spec.vk)
 }
 
-pub fn hotkey_fields() -> impl Iterator<Item = (&'static str, Hotkey)> {
+pub(crate) fn hotkey_fields() -> impl Iterator<Item = (&'static str, Hotkey)> {
     HOTKEYS_REGISTRY
         .iter()
         .map(|binding| (binding.file_key, binding.hotkey))
@@ -512,7 +503,7 @@ impl Settings {
         }
     }
 
-    pub fn parse(text: &str) -> Self {
+    pub(crate) fn parse(text: &str) -> Self {
         let mut settings = Self::default();
         let mut hotkey_requests = Vec::new();
         for line in text.lines() {
@@ -536,7 +527,7 @@ impl Settings {
         settings
     }
 
-    pub fn serialize(&self) -> String {
+    pub(crate) fn serialize(&self) -> String {
         let mut text = String::new();
         for field in FIELDS {
             text.push_str(field.key);
@@ -558,7 +549,7 @@ impl Settings {
 mod tests {
     use super::{
         format_hotkey_spec, is_reserved_key, key_name, HotkeyMap, HotkeySpec, Settings,
-        SoundPreset, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN,
+        SoundPreset, CLICK_SOUNDS, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN,
     };
     use crate::hand_art::HandStyle;
     use crate::platform::Hotkey;
@@ -733,7 +724,7 @@ mod tests {
         let settings = Settings {
             scale_pct: 175,
             hand_style: HandStyle::GINGERBREAD,
-            sound: SoundPreset::BELL,
+            sound: SoundPreset::from_id("bell").unwrap(),
             volume: 25,
             ..Default::default()
         };
@@ -754,7 +745,7 @@ mod tests {
         .unwrap();
         let settings = Settings {
             scale_pct: 135,
-            sound: SoundPreset::POP,
+            sound: SoundPreset::from_id("pop").unwrap(),
             volume: 0,
             ..Default::default()
         };
@@ -812,7 +803,7 @@ mod tests {
         assert_eq!(
             Settings::load_from(&file).unwrap(),
             Settings {
-                sound: SoundPreset::BELL,
+                sound: SoundPreset::from_id("bell").unwrap(),
                 volume: 100,
                 ..Default::default()
             }
@@ -821,8 +812,8 @@ mod tests {
         assert_eq!(Settings::load_from(&file).unwrap(), Settings::default());
         fs::write(&file, "sound=unknown\nvolume=abc\n").unwrap();
         assert_eq!(Settings::load_from(&file).unwrap(), Settings::default());
-        assert_eq!(SoundPreset::from_u8(3), SoundPreset::POP);
-        assert_eq!(SoundPreset::WOOD.as_u8(), 0);
+        assert_eq!(SoundPreset::from_index(3), SoundPreset::from_id("pop"));
+        assert_eq!(SoundPreset::from_index(0).unwrap().as_index(), 0);
     }
 
     #[test]
@@ -838,7 +829,7 @@ mod tests {
         let settings = Settings::load_from(&file).unwrap();
         assert_eq!(settings.hand_style, HandStyle::GINGERBREAD);
         assert_eq!(settings.tap_effect, TapEffect::WINTER);
-        assert_eq!(settings.sound, SoundPreset::JINGLE);
+        assert_eq!(settings.sound, SoundPreset::from_id("jingle").unwrap());
         settings.save_to(&file).unwrap();
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
@@ -851,7 +842,22 @@ mod tests {
         );
         fs::write(&file, "hand_style=unknown\ntap_effect=unknown\n").unwrap();
         assert_eq!(Settings::load_from(&file).unwrap(), Settings::default());
-        assert_eq!(SoundPreset::from_u8(4), SoundPreset::JINGLE);
+        assert_eq!(SoundPreset::from_index(4), SoundPreset::from_id("jingle"));
+    }
+
+    #[test]
+    fn an_out_of_range_sound_index_is_rejected_not_defaulted() {
+        assert_eq!(SoundPreset::from_index(CLICK_SOUNDS.len()), None);
+        assert_eq!(SoundPreset::from_index(255), None);
+        assert_eq!(SoundPreset::from_id("unknown"), None);
+    }
+
+    #[test]
+    fn click_sound_menu_ids_are_unique() {
+        let mut menu_ids: Vec<&str> = CLICK_SOUNDS.iter().map(|binding| binding.menu_id).collect();
+        menu_ids.sort_unstable();
+        menu_ids.dedup();
+        assert_eq!(menu_ids.len(), CLICK_SOUNDS.len());
     }
 
     #[test]
