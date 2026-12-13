@@ -55,6 +55,10 @@ impl Modifiers {
         self.0 |= other.0 & 0x0F;
     }
 
+    pub fn remove(&mut self, other: Modifiers) {
+        self.0 &= !(other.0 & 0x0F);
+    }
+
     pub const fn contains(self, flag: u32) -> bool {
         self.0 & flag != 0
     }
