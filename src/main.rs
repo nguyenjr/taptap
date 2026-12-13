@@ -3,6 +3,7 @@
 mod app;
 mod audio;
 mod cursor;
+mod error_log;
 mod hand_art;
 mod overlay_state;
 mod physics_render;
@@ -586,6 +587,40 @@ fn notify_user(kind: NotifyKind, text: &str) {
 
 fn duplicate_launch_message() -> &'static str {
     "TapTap is already running."
+}
+
+/// A local timestamp for an error-log entry, e.g. `2026-12-13 10:04:05`.
+fn log_timestamp() -> String {
+    let time = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format_timestamp(
+        time.wYear,
+        time.wMonth,
+        time.wDay,
+        time.wHour,
+        time.wMinute,
+        time.wSecond,
+    )
+}
+
+fn format_timestamp(
+    year: u16,
+    month: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+) -> String {
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
+}
+
+/// Keep a record of a failure that the message box only summarizes.
+fn log_failure(text: &str, detail: &str) {
+    let entry = error_log::format_entry(&log_timestamp(), text, Some(detail));
+    if let Err(error) = error_log::append(&error_log::path(), &entry, error_log::MAX_LOG_BYTES) {
+        if cfg!(debug_assertions) {
+            eprintln!("TapTap: could not write the error log: {error}");
+        }
+    }
 }
 
 fn status_text(hotkeys: HotkeyMap) -> String {
@@ -2800,15 +2835,23 @@ fn register_hotkeys(map: HotkeyMap) -> Vec<String> {
             let _ = UnregisterHotKey(None, id);
             let spec = map.spec(binding.hotkey);
             let mods = HOT_KEY_MODIFIERS(spec.mods.bits() | MOD_NOREPEAT.0);
-            let registered = RegisterHotKey(None, id, mods, spec.vk).is_ok();
-            if binding.hotkey == Hotkey::TogglePresentation {
-                PRESENTATION_HOTKEY_REGISTERED.store(registered, Ordering::SeqCst);
-            }
-            if !registered {
-                failures.push(format!(
-                    "Could not register the shortcut: {}.",
-                    binding.display_label(map)
-                ));
+            let failure = format!(
+                "Could not register the shortcut: {}.",
+                binding.display_label(map)
+            );
+            match RegisterHotKey(None, id, mods, spec.vk) {
+                Ok(()) => {
+                    if binding.hotkey == Hotkey::TogglePresentation {
+                        PRESENTATION_HOTKEY_REGISTERED.store(true, Ordering::SeqCst);
+                    }
+                }
+                Err(error) => {
+                    log_failure(&failure, &format!("{} {error:?}", format_hotkey_spec(spec)));
+                    if binding.hotkey == Hotkey::TogglePresentation {
+                        PRESENTATION_HOTKEY_REGISTERED.store(false, Ordering::SeqCst);
+                    }
+                    failures.push(failure);
+                }
             }
         }
     }
@@ -3077,6 +3120,7 @@ impl Win32Platform {
             }
         }
         while let Ok(error) = self.error_rx.try_recv() {
+            log_failure("The hand renderer stopped unexpectedly.", &error);
             self.pending.push_back(Event::RenderFailed(error));
         }
     }
@@ -3091,6 +3135,8 @@ impl Platform for Win32Platform {
         loop {
             let status = unsafe { GetMessageW(&mut self.msg, None, 0, 0) };
             if status.0 == -1 {
+                let error = unsafe { GetLastError() };
+                log_failure("The message loop failed.", &format!("{error:?}"));
                 return Some(Event::MessageLoopFailed);
             }
             if status.0 == 0 {
@@ -3190,6 +3236,7 @@ impl Platform for Win32Platform {
                 match SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), instance, 0) {
                     Ok(hook) => self.hook = Some(HookGuard(hook)),
                     Err(error) => {
+                        log_failure("Could not install the mouse hook.", &format!("{error:?}"));
                         if cfg!(debug_assertions) {
                             eprintln!("TapTap: mouse hook error: {error:?}");
                         }
@@ -3289,6 +3336,7 @@ impl Platform for Win32Platform {
                     match SettingsDialog::new(class_name, instance, self.state.settings()) {
                         Ok(dialog) => self.settings_dialog = Some(dialog),
                         Err(error) => {
+                            log_failure("Could not open Settings.", &error);
                             if cfg!(debug_assertions) {
                                 eprintln!("TapTap: {error}");
                             }
@@ -3309,6 +3357,7 @@ impl Platform for Win32Platform {
             Effect::LoadSettings => match Settings::load() {
                 Ok(settings) => self.pending.push_back(Event::SettingsLoaded(settings)),
                 Err(error) => {
+                    log_failure("Could not read the settings file.", &error);
                     if cfg!(debug_assertions) {
                         eprintln!("TapTap: settings load error: {error}");
                     }
@@ -3319,6 +3368,7 @@ impl Platform for Win32Platform {
             },
             Effect::SaveSettings(settings) => {
                 if let Err(error) = settings.save() {
+                    log_failure("Could not save the settings file.", &error);
                     if cfg!(debug_assertions) {
                         eprintln!("TapTap: settings save error: {error}");
                     }
@@ -3415,6 +3465,7 @@ fn main() {
         let status = match StatusWindow::new(class_name, instance, state.settings().hotkeys) {
             Ok(status) => Some(status),
             Err(error) => {
+                log_failure("Could not create the Presentation status window.", &error);
                 if cfg!(debug_assertions) {
                     eprintln!("TapTap: {error}");
                 }
@@ -3448,6 +3499,15 @@ mod tests {
     use std::time::Duration;
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+
+    #[test]
+    fn error_log_timestamps_are_fixed_width() {
+        assert_eq!(
+            format_timestamp(2026, 12, 13, 10, 4, 5),
+            "2026-12-13 10:04:05"
+        );
+        assert_eq!(format_timestamp(1, 1, 1, 0, 0, 0), "0001-01-01 00:00:00");
+    }
 
     #[test]
     fn a_panicking_render_worker_is_reported() {
