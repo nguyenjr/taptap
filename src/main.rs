@@ -910,6 +910,11 @@ unsafe extern "system" fn settings_wnd_proc(
             return LRESULT(state.bg_brush.0 as isize);
         }
     }
+    if msg == WM_DPICHANGED {
+        // Scale the font and layout on the UI thread, where the dialog lives.
+        let _ = PostMessageW(hwnd, WM_APP + msg, wparam, lparam);
+        return LRESULT(0);
+    }
     if matches!(msg, WM_COMMAND | WM_HSCROLL | WM_CLOSE)
         || (msg == WM_ACTIVATE && (wparam.0 & 0xFFFF) == 0)
     {
@@ -973,6 +978,114 @@ fn monitor_dpi_scale(monitor: HMONITOR) -> f32 {
         } else {
             1.0
         }
+    }
+}
+
+/// Design size of the Presentation Mode status pill, in 96-DPI units.
+const STATUS_PILL_WIDTH: f32 = 640.0;
+const STATUS_PILL_HEIGHT: f32 = 46.0;
+const STATUS_PILL_MARGIN: f32 = 18.0;
+
+/// The pill rectangle (top-left position and far edges) for a monitor's work
+/// area at a DPI scale: bottom-right corner, scaled and clear of the taskbar.
+fn status_pill_rect(work: RECT, dpi: f32) -> RECT {
+    let width = (STATUS_PILL_WIDTH * dpi) as i32;
+    let height = (STATUS_PILL_HEIGHT * dpi) as i32;
+    let margin = (STATUS_PILL_MARGIN * dpi) as i32;
+    let left = work.right - width - margin;
+    let top = work.bottom - height - margin;
+    RECT {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    }
+}
+
+/// The DPI scale a `WM_DPICHANGED` carries: `wparam`'s low word is the new DPI
+/// in dots per inch, and 96 DPI is 100%.
+fn dpi_from_wparam(wparam: WPARAM) -> f32 {
+    (wparam.0 & 0xFFFF) as f32 / 96.0
+}
+
+/// A Settings control's rectangle from its 96-DPI design units: the layout is
+/// authored at 100% and scaled as a whole when the window's DPI changes.
+fn scaled_rect(x: i32, y: i32, width: i32, height: i32, dpi: f32) -> RECT {
+    let scale = |value: i32| (value as f32 * dpi) as i32;
+    let left = scale(x);
+    let top = scale(y);
+    RECT {
+        left,
+        top,
+        right: left + scale(width),
+        bottom: top + scale(height),
+    }
+}
+
+/// The work area of the display containing `pointer`, nearest one if it is
+/// outside every display, with that display's DPI scale.
+fn pointer_monitor_placement(pointer: POINT) -> Option<(RECT, f32)> {
+    unsafe {
+        let monitor = MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        Some((info.rcWork, monitor_dpi_scale(monitor)))
+    }
+}
+
+/// Creates the 32-bit DIB section for the status pill and returns it with its
+/// pixel pointer.
+fn create_status_dib(mem_dc: HDC, width: i32, height: i32) -> Result<(HBITMAP, *mut u8), String> {
+    let bitmap_info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+    unsafe {
+        CreateDIBSection(
+            mem_dc,
+            &bitmap_info,
+            DIB_RGB_COLORS,
+            &mut bits,
+            HANDLE::default(),
+            0,
+        )
+    }
+    .map(|hbitmap| (hbitmap, bits as *mut u8))
+    .map_err(|error| format!("Could not allocate the status surface: {error:?}"))
+}
+
+fn create_status_font(dpi: f32) -> HFONT {
+    unsafe {
+        CreateFontW(
+            (16.0 * dpi) as i32,
+            0,
+            0,
+            0,
+            FW_BOLD.0 as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET.0 as u32,
+            OUT_DEFAULT_PRECIS.0 as u32,
+            CLIP_DEFAULT_PRECIS.0 as u32,
+            DEFAULT_QUALITY.0 as u32,
+            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+            w!("Segoe UI"),
+        )
     }
 }
 
@@ -1050,6 +1163,7 @@ struct StatusWindow {
     bits_ptr: *mut u8,
     width: usize,
     height: usize,
+    dpi: f32,
     dst_pt: POINT,
     size: SIZE,
     blend: BLENDFUNCTION,
@@ -1060,24 +1174,16 @@ struct StatusWindow {
 impl StatusWindow {
     fn new(class_name: PCWSTR, instance: HINSTANCE, hotkeys: HotkeyMap) -> Result<Self, String> {
         unsafe {
-            let monitor = MonitorFromWindow(None, MONITOR_DEFAULTTOPRIMARY);
-            let mut monitor_info = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if !GetMonitorInfoW(monitor, &mut monitor_info).as_bool() {
-                return Err("Could not locate the primary display.".to_string());
-            }
-
-            let work = monitor_info.rcWork;
-            let dpi =
-                query_monitor_dpi_scale((work.left + work.right) / 2, (work.top + work.bottom) / 2);
-            let width = (640.0 * dpi) as i32;
-            let height = (46.0 * dpi) as i32;
-            let margin = (18.0 * dpi) as i32;
+            let mut pointer = POINT::default();
+            let _ = GetCursorPos(&mut pointer);
+            let (work, dpi) = pointer_monitor_placement(pointer)
+                .ok_or_else(|| "Could not locate the pointer's display.".to_string())?;
+            let pill = status_pill_rect(work, dpi);
+            let width = pill.right - pill.left;
+            let height = pill.bottom - pill.top;
             let dst_pt = POINT {
-                x: work.right - width - margin,
-                y: work.bottom - height - margin,
+                x: pill.left,
+                y: pill.top,
             };
             let size = SIZE {
                 cx: width,
@@ -1106,53 +1212,18 @@ impl StatusWindow {
 
             let screen_dc = GetDC(None);
             let mem_dc = CreateCompatibleDC(screen_dc);
-            let bitmap_info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: width,
-                    biHeight: -height,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-            let hbitmap = match CreateDIBSection(
-                mem_dc,
-                &bitmap_info,
-                DIB_RGB_COLORS,
-                &mut bits,
-                HANDLE::default(),
-                0,
-            ) {
-                Ok(bitmap) => bitmap,
+            let (hbitmap, bits_ptr) = match create_status_dib(mem_dc, width, height) {
+                Ok(surface) => surface,
                 Err(error) => {
                     let _ = DeleteDC(mem_dc);
                     let _ = ReleaseDC(None, screen_dc);
                     let _ = DestroyWindow(hwnd);
-                    return Err(format!("Could not allocate the status surface: {error:?}"));
+                    return Err(error);
                 }
             };
             let old_bitmap = SelectObject(mem_dc, hbitmap);
 
-            let font = CreateFontW(
-                (16.0 * dpi) as i32,
-                0,
-                0,
-                0,
-                FW_BOLD.0 as i32,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET.0 as u32,
-                OUT_DEFAULT_PRECIS.0 as u32,
-                CLIP_DEFAULT_PRECIS.0 as u32,
-                DEFAULT_QUALITY.0 as u32,
-                (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-                w!("Segoe UI"),
-            );
+            let font = create_status_font(dpi);
             if font.0.is_null() {
                 let _ = SelectObject(mem_dc, old_bitmap);
                 let _ = DeleteObject(hbitmap);
@@ -1171,9 +1242,10 @@ impl StatusWindow {
                 old_bitmap,
                 font,
                 old_font,
-                bits_ptr: bits as *mut u8,
+                bits_ptr,
                 width: width as usize,
                 height: height as usize,
+                dpi,
                 dst_pt,
                 size,
                 blend: BLENDFUNCTION {
@@ -1196,6 +1268,60 @@ impl StatusWindow {
         self.theme = theme;
         allow_dark_mode(self.hwnd, theme == ThemeMode::Dark);
         self.render();
+    }
+
+    /// Follows the pointer to its display: repositions the pill and, when that
+    /// display's DPI differs from the current one, recreates the font and the
+    /// drawing surface at the new scale.
+    fn place_on_pointer_monitor(&mut self) {
+        let mut pointer = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut pointer);
+        }
+        let Some((work, dpi)) = pointer_monitor_placement(pointer) else {
+            return;
+        };
+        let pill = status_pill_rect(work, dpi);
+        let width = pill.right - pill.left;
+        let height = pill.bottom - pill.top;
+
+        if dpi != self.dpi {
+            unsafe {
+                let font = create_status_font(dpi);
+                match create_status_dib(self.mem_dc, width, height) {
+                    Ok((hbitmap, bits_ptr)) if !font.0.is_null() => {
+                        let _ = SelectObject(self.mem_dc, self.old_font);
+                        let _ = DeleteObject(self.font);
+                        self.font = font;
+                        let _ = SelectObject(self.mem_dc, font);
+                        let _ = SelectObject(self.mem_dc, self.old_bitmap);
+                        let _ = DeleteObject(self.hbitmap);
+                        self.hbitmap = hbitmap;
+                        self.bits_ptr = bits_ptr;
+                        let _ = SelectObject(self.mem_dc, hbitmap);
+                        self.width = width as usize;
+                        self.height = height as usize;
+                        self.dpi = dpi;
+                    }
+                    Ok((hbitmap, _)) => {
+                        let _ = DeleteObject(hbitmap);
+                        let _ = DeleteObject(font);
+                    }
+                    Err(_) => {
+                        let _ = DeleteObject(font);
+                    }
+                }
+            }
+        }
+
+        self.dst_pt = POINT {
+            x: pill.left,
+            y: pill.top,
+        };
+        self.size = SIZE {
+            cx: width,
+            cy: height,
+        };
     }
 
     fn render(&mut self) {
@@ -1279,6 +1405,7 @@ impl StatusWindow {
     }
 
     fn show(&mut self) {
+        self.place_on_pointer_monitor();
         self.render();
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
@@ -1418,6 +1545,16 @@ struct SettingsThemeState {
     bg_brush: HBRUSH,
 }
 
+/// One Settings child control and its 96-DPI design rectangle, kept so the
+/// layout can be re-scaled when the window moves to a different-DPI monitor.
+struct SettingsControl {
+    hwnd: HWND,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
 struct SettingsDialog {
     hwnd: HWND,
     draft: Settings,
@@ -1425,6 +1562,7 @@ struct SettingsDialog {
     sound_combo: HWND,
     effect_combo: HWND,
     hotkey_items: Vec<(Hotkey, HWND)>,
+    controls: Vec<SettingsControl>,
     child_hwnds: Vec<HWND>,
     groupbox_hwnds: Vec<HWND>,
     tab_order: Vec<HWND>,
@@ -1510,6 +1648,7 @@ impl SettingsDialog {
             );
 
             let creation_error = RefCell::new(None::<String>);
+            let mut controls = Vec::new();
             let mut child_hwnds = Vec::new();
             let mut groupbox_hwnds = Vec::new();
             let mut tab_order = Vec::new();
@@ -1552,6 +1691,13 @@ impl SettingsDialog {
                         HWND::default()
                     }
                 };
+                controls.push(SettingsControl {
+                    hwnd: control,
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                });
                 child_hwnds.push(control);
                 if class.as_wide() == w!("Button").as_wide() && style.0 == BS_GROUPBOX as u32 {
                     groupbox_hwnds.push(control);
@@ -1820,6 +1966,7 @@ impl SettingsDialog {
                 sound_combo,
                 effect_combo,
                 hotkey_items,
+                controls,
                 child_hwnds,
                 groupbox_hwnds,
                 tab_order,
@@ -2163,6 +2310,65 @@ impl SettingsDialog {
         self.capture_mods = Modifiers::default();
         HOTKEY_CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
         Self::set_text(self.warning, "");
+        self.sync_controls();
+    }
+
+    /// Re-lays out the dialog for a new monitor DPI: a fresh font applied to
+    /// every control, every control re-scaled from its design rectangle, and
+    /// the window resized to the suggested rectangle Windows sends with
+    /// `WM_DPICHANGED`.
+    fn relayout(&mut self, dpi: f32, suggested: RECT) {
+        unsafe {
+            let font = CreateFontW(
+                (14.0 * dpi) as i32,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET.0 as u32,
+                OUT_DEFAULT_PRECIS.0 as u32,
+                CLIP_DEFAULT_PRECIS.0 as u32,
+                DEFAULT_QUALITY.0 as u32,
+                (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+                w!("Segoe UI"),
+            );
+            if !font.0.is_null() {
+                let old = std::mem::replace(&mut self.font, font);
+                for control in &self.controls {
+                    SendMessageW(
+                        control.hwnd,
+                        WM_SETFONT,
+                        WPARAM(self.font.0 as usize),
+                        LPARAM(1),
+                    );
+                }
+                let _ = DeleteObject(old);
+            }
+            for control in &self.controls {
+                let rect = scaled_rect(control.x, control.y, control.width, control.height, dpi);
+                let _ = SetWindowPos(
+                    control.hwnd,
+                    None,
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            let _ = MoveWindow(
+                self.hwnd,
+                suggested.left,
+                suggested.top,
+                suggested.right - suggested.left,
+                suggested.bottom - suggested.top,
+                true,
+            );
+        }
+        self.set_theme(resolve_theme_mode());
         self.sync_controls();
     }
 
@@ -3016,6 +3222,13 @@ impl Win32Platform {
             return SettingsMessage::Event(dialog.commit_and_close());
         }
 
+        if msg.message == WM_DPICHANGED && msg.hwnd == dialog.hwnd {
+            // wparam: new DPI in both words; lparam: the suggested window rect.
+            let suggested = unsafe { *(msg.lParam.0 as *const RECT) };
+            dialog.relayout(dpi_from_wparam(msg.wParam), suggested);
+            return SettingsMessage::Handled;
+        }
+
         if msg.message == WM_KEYDOWN
             && (msg.hwnd == dialog.size_label || msg.hwnd == dialog.volume_label)
         {
@@ -3790,6 +4003,89 @@ mod tests {
         assert!(!text.contains("Presentation Mode On"));
         assert!(text.contains("clicks suppressed"));
         assert!(text.contains(&format_hotkey_spec(map.spec(Hotkey::TogglePresentation))));
+    }
+
+    #[test]
+    fn dpi_changed_unpacks_the_new_dpi_scale() {
+        // wparam carries the new DPI in both words; 120 is 125%.
+        assert_eq!(
+            dpi_from_wparam(WPARAM((120u32 | (120u32 << 16)) as usize)),
+            1.25
+        );
+        assert_eq!(
+            dpi_from_wparam(WPARAM((192u32 | (192u32 << 16)) as usize)),
+            2.0
+        );
+        assert_eq!(
+            dpi_from_wparam(WPARAM((96u32 | (96u32 << 16)) as usize)),
+            1.0
+        );
+    }
+
+    #[test]
+    fn settings_controls_scale_from_96_dpi_design_units() {
+        assert_eq!(
+            scaled_rect(152, 38, 300, 24, 1.0),
+            RECT {
+                left: 152,
+                top: 38,
+                right: 452,
+                bottom: 62
+            }
+        );
+        assert_eq!(
+            scaled_rect(152, 38, 300, 24, 1.25),
+            RECT {
+                left: 190,
+                top: 47,
+                right: 565,
+                bottom: 77
+            }
+        );
+        assert_eq!(
+            scaled_rect(464, 78, 104, 24, 2.0),
+            RECT {
+                left: 928,
+                top: 156,
+                right: 1136,
+                bottom: 204
+            }
+        );
+    }
+
+    #[test]
+    fn status_pill_sits_at_the_bottom_right_of_the_pointer_monitor() {
+        let primary = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        assert_eq!(
+            status_pill_rect(primary, 1.0),
+            RECT {
+                left: 1262,
+                top: 1016,
+                right: 1902,
+                bottom: 1062
+            }
+        );
+        // A monitor above and to the right, at 150%.
+        let second = RECT {
+            left: 1920,
+            top: -200,
+            right: 3840,
+            bottom: 1240,
+        };
+        assert_eq!(
+            status_pill_rect(second, 1.5),
+            RECT {
+                left: 2853,
+                top: 1144,
+                right: 3813,
+                bottom: 1213
+            }
+        );
     }
 
     #[test]
