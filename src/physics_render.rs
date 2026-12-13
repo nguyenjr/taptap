@@ -4,13 +4,17 @@ use crate::tap_effect::TapEffect;
 use rand::Rng;
 use resvg::usvg::{Options, Tree};
 use tiny_skia::{
-    Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Stroke,
+    FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke,
     Transform,
 };
 
 pub const CANVAS_SIZE: u32 = 512;
 pub const HOTSPOT_X: i32 = 180;
 pub const HOTSPOT_Y: i32 = 150;
+
+/// Extra margin around tracked draw bounds, covering antialiasing and
+/// filtering bleed at the edges.
+const DIRTY_PADDING: i32 = 2;
 
 const SVG_TIP_X: f32 = 90.0;
 const SVG_TIP_Y: f32 = 22.0;
@@ -61,6 +65,153 @@ fn round_stroke(width: f32) -> Stroke {
     }
 }
 
+/// Integer pixel rectangle of a canvas region that may have changed, in
+/// canvas coordinates, with the right and bottom edges exclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirtyRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+impl DirtyRect {
+    /// The rectangle covering no pixels; the identity of [`Self::union`].
+    pub const EMPTY: Self = Self {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+
+    fn from_ltrb(left: i32, top: i32, right: i32, bottom: i32) -> Self {
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    /// Rounds floating-point bounds outward to whole pixels. `None` (nothing
+    /// drawn) is empty.
+    fn from_bounds(bounds: Option<Rect>) -> Self {
+        match bounds {
+            Some(bounds) => {
+                let left = bounds.left().floor() as i32;
+                let top = bounds.top().floor() as i32;
+                let right = bounds.right().ceil() as i32;
+                let bottom = bounds.bottom().ceil() as i32;
+                Self::from_ltrb(left, top, right, bottom)
+            }
+            None => Self::EMPTY,
+        }
+    }
+
+    pub fn left(&self) -> i32 {
+        self.left
+    }
+
+    pub fn top(&self) -> i32 {
+        self.top
+    }
+
+    pub fn right(&self) -> i32 {
+        self.right
+    }
+
+    pub fn bottom(&self) -> i32 {
+        self.bottom
+    }
+
+    pub fn width(&self) -> u32 {
+        (self.right - self.left).max(0) as u32
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.right <= self.left || self.bottom <= self.top
+    }
+
+    /// Whether the pixel at `(x, y)` is inside the rectangle.
+    #[cfg(test)]
+    pub fn contains_point(&self, x: i32, y: i32) -> bool {
+        x >= self.left && x < self.right && y >= self.top && y < self.bottom
+    }
+
+    /// The smallest rectangle containing both; either may be empty.
+    pub fn union(self, other: Self) -> Self {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        Self {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+
+    /// Grows by `pad` pixels on every side.
+    pub fn padded(self, pad: i32) -> Self {
+        if self.is_empty() {
+            return self;
+        }
+        Self {
+            left: self.left - pad,
+            top: self.top - pad,
+            right: self.right + pad,
+            bottom: self.bottom + pad,
+        }
+    }
+
+    /// Clips to a `width` x `height` canvas; can become empty.
+    pub fn clipped(self, width: i32, height: i32) -> Self {
+        Self {
+            left: self.left.max(0),
+            top: self.top.max(0),
+            right: self.right.min(width),
+            bottom: self.bottom.min(height),
+        }
+    }
+}
+
+/// Accumulates the bounds of everything drawn into a canvas during a frame.
+#[derive(Default)]
+struct DrawBounds {
+    bounds: Option<Rect>,
+}
+
+impl DrawBounds {
+    fn add(&mut self, rect: Option<Rect>) {
+        let Some(rect) = rect else { return };
+        self.bounds = Some(match self.bounds {
+            Some(acc) => {
+                let left = acc.left().min(rect.left());
+                let top = acc.top().min(rect.top());
+                let right = acc.right().max(rect.right());
+                let bottom = acc.bottom().max(rect.bottom());
+                Rect::from_ltrb(left, top, right, bottom).unwrap_or(acc)
+            }
+            None => rect,
+        });
+    }
+
+    /// Adds a path drawn with the given transform, grown by `reach`: the
+    /// furthest the drawing can extend beyond the path geometry (half the
+    /// widest stroke width). Fills pass 0.
+    fn add_path(&mut self, path: &Path, transform: Transform, reach: f32) {
+        let bounds = path.compute_tight_bounds().and_then(|bounds| {
+            bounds
+                .transform(transform)
+                .and_then(|bounds| bounds.outset(reach, reach))
+        });
+        self.add(bounds);
+    }
+}
+
 struct BurstShard {
     angle: f32,
     angular_vel: f32,
@@ -82,6 +233,9 @@ struct ImpactBurst {
 pub struct PokeAnimator {
     hand_pixmaps: Vec<Pixmap>,
     canvas: Pixmap,
+    /// Padded, clipped bounds drawn in the previous frame: exactly what must
+    /// be cleared before the next frame draws.
+    previous_bounds: DirtyRect,
     poke_spring: Spring,
     tilt_spring: Spring,
     scale_spring: Spring,
@@ -107,6 +261,7 @@ impl PokeAnimator {
         Self {
             hand_pixmaps,
             canvas: Pixmap::new(CANVAS_SIZE, CANVAS_SIZE).unwrap(),
+            previous_bounds: DirtyRect::EMPTY,
             poke_spring: Spring::new(0.0, 480.0, 14.0),
             tilt_spring: Spring::new(0.0, 380.0, 12.0),
             scale_spring: Spring::new(BASE_HAND_SCALE, 300.0, 11.0),
@@ -177,15 +332,38 @@ impl PokeAnimator {
         });
     }
 
-    /// Advances the animation by `dt` seconds and returns true while anything is moving.
-    pub fn step(&mut self, dt: f32, user_scale: f32) -> bool {
+    /// Whether anything visible is still moving: an Impact burst alive or any
+    /// spring unsettled. Combo Heat alone is not visible motion; it keeps
+    /// decaying through [`Self::decay_heat`] without forcing frames.
+    pub fn is_animating(&self) -> bool {
+        !self.bursts.is_empty()
+            || !self.poke_spring.is_settled()
+            || !self.tilt_spring.is_settled()
+            || !self.scale_spring.is_settled()
+    }
+
+    /// Decays Combo Heat for `dt` seconds without touching the springs, so its
+    /// curve follows wall time even while the render thread is blocked.
+    pub fn decay_heat(&mut self, dt: f32) {
         self.combo_heat *= (-dt * 1.6).exp();
         if self.combo_heat < 0.05 {
             self.combo_heat = 0.0;
         }
+    }
 
+    /// Points the scale spring at the size the current Combo Heat asks for.
+    /// Call after [`Self::decay_heat`] so [`Self::is_animating`] judges the
+    /// spring against its up-to-date target.
+    pub fn retarget(&mut self, user_scale: f32) {
         let raw_target = (BASE_HAND_SCALE + self.combo_heat * 0.045) * user_scale;
         self.scale_spring.set_target(raw_target.min(1.15));
+    }
+
+    /// Advances the springs and Impact bursts by `dt` seconds and returns true
+    /// while anything is moving. Combo Heat is decayed separately by
+    /// [`Self::decay_heat`] so its curve follows wall time.
+    pub fn step(&mut self, dt: f32, user_scale: f32) -> bool {
+        self.retarget(user_scale);
 
         self.poke_spring.update(dt);
         self.tilt_spring.update(dt);
@@ -196,28 +374,58 @@ impl PokeAnimator {
         }
         self.bursts.retain(|b| b.age < b.max_age);
 
-        self.combo_heat > 0.0
-            || !self.bursts.is_empty()
-            || !self.poke_spring.is_settled()
-            || !self.tilt_spring.is_settled()
-            || !self.scale_spring.is_settled()
+        self.is_animating()
     }
 
-    fn draw_impact_bursts(&mut self, effect_scale: f32) {
+    fn draw_impact_bursts(&mut self, effect_scale: f32, bounds: &mut DrawBounds) {
         for b in &self.bursts {
             if b.effect == TapEffect::WINTER {
-                draw_winter_burst(&mut self.canvas, b, effect_scale);
+                draw_winter_burst(&mut self.canvas, b, effect_scale, bounds);
             } else {
-                draw_comic_burst(&mut self.canvas, b, effect_scale);
+                draw_comic_burst(&mut self.canvas, b, effect_scale, bounds);
             }
         }
     }
 
-    pub fn render_bgra(&mut self, dpi_scale: f32, user_scale: f32, hand_style: HandStyle) -> &[u8] {
-        self.canvas.fill(Color::TRANSPARENT);
+    /// The pixels drawn in the last frame, for tests.
+    #[cfg(test)]
+    pub fn canvas_data(&self) -> &[u8] {
+        self.canvas.data()
+    }
+
+    /// Renders the frame into `dst` (premultiplied BGRA, row-major, `CANVAS_SIZE`
+    /// square) and returns the region of `dst` that was written: the union of
+    /// the previous and current frame's drawn bounds, padded and clipped.
+    ///
+    /// Only the previous frame's bounds are cleared, only that region is
+    /// converted from the canvas's RGBA to BGRA, and only those rows of `dst`
+    /// are touched. Everything outside the returned region keeps whatever was
+    /// in `dst` before (transparent on the first frame).
+    pub fn render_bgra(
+        &mut self,
+        dst: &mut [u8],
+        dpi_scale: f32,
+        user_scale: f32,
+        hand_style: HandStyle,
+    ) -> DirtyRect {
+        debug_assert_eq!(dst.len(), (CANVAS_SIZE * CANVAS_SIZE * 4) as usize);
+        let canvas_size = CANVAS_SIZE as i32;
+
+        // Clear only what the previous frame drew; the rest is still transparent.
+        if !self.previous_bounds.is_empty() {
+            let clear = self.previous_bounds;
+            let row_bytes = CANVAS_SIZE as usize * 4;
+            for y in clear.top()..clear.bottom() {
+                let start = y as usize * row_bytes + clear.left() as usize * 4;
+                let len = clear.width() as usize * 4;
+                self.canvas.data_mut()[start..start + len].fill(0);
+            }
+        }
+
+        let mut bounds = DrawBounds::default();
 
         let effect_scale = (dpi_scale * user_scale.sqrt()).clamp(0.6, 2.5);
-        self.draw_impact_bursts(effect_scale);
+        self.draw_impact_bursts(effect_scale, &mut bounds);
 
         let total_scale = (self.scale_spring.value() * dpi_scale).clamp(0.20, 1.45);
         let poke_dist = self.poke_spring.value() * effect_scale;
@@ -235,26 +443,59 @@ impl PokeAnimator {
                 HOTSPOT_Y as f32 + poke_dist * dir_y,
             );
 
+        // The hand pixmap's whole rectangle is what gets filtered and drawn.
+        let hand_pixmap = self.hand_pixmaps[hand_style.as_index()].as_ref();
+        bounds.add(
+            Rect::from_xywh(
+                0.0,
+                0.0,
+                hand_pixmap.width() as f32,
+                hand_pixmap.height() as f32,
+            )
+            .and_then(|rect| rect.transform(transform)),
+        );
+
         let paint = PixmapPaint {
             opacity: 1.0,
             blend_mode: tiny_skia::BlendMode::SourceOver,
             quality: tiny_skia::FilterQuality::Bilinear,
         };
 
-        self.canvas.draw_pixmap(
-            0,
-            0,
-            self.hand_pixmaps[hand_style.as_index()].as_ref(),
-            &paint,
-            transform,
-            None,
-        );
+        self.canvas
+            .draw_pixmap(0, 0, hand_pixmap, &paint, transform, None);
 
-        let data = self.canvas.data_mut();
-        for pixel in data.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
+        // Pad and clip once, so the cleared region is exactly the presented one.
+        let current_bounds = DirtyRect::from_bounds(bounds.bounds)
+            .padded(DIRTY_PADDING)
+            .clipped(canvas_size, canvas_size);
+        let dirty = self.previous_bounds.union(current_bounds);
+        self.previous_bounds = current_bounds;
+
+        if dirty.is_empty() {
+            return dirty;
         }
-        self.canvas.data()
+
+        // One pass over the dirty rows: swap red and blue and copy into `dst`.
+        let canvas = self.canvas.data();
+        let row_bytes = CANVAS_SIZE as usize * 4;
+        let dirty_row_bytes = dirty.width() as usize * 4;
+        let first_col = dirty.left() as usize * 4;
+        for y in dirty.top()..dirty.bottom() {
+            let row = y as usize * row_bytes + first_col;
+            for (src, out) in canvas[row..row + dirty_row_bytes]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(dst[row..row + dirty_row_bytes].as_chunks_mut::<4>().0)
+            {
+                out[0] = src[2];
+                out[1] = src[1];
+                out[2] = src[0];
+                out[3] = src[3];
+            }
+        }
+
+        dirty
     }
 }
 
@@ -284,26 +525,53 @@ fn shard_envelope(local_age: f32, local_max: f32) -> (f32, f32, f32) {
     (p, ease_out, pop_env)
 }
 
+/// Strokes `path` once and records the bounds: half the stroke width is how
+/// far the ink can extend beyond the path geometry.
+fn stroke_recorded(
+    canvas: &mut Pixmap,
+    bounds: &mut DrawBounds,
+    path: &Path,
+    color: (u8, u8, u8),
+    width: f32,
+    alpha: u8,
+) {
+    bounds.add_path(path, Transform::default(), width * 0.5);
+    canvas.stroke_path(
+        path,
+        &solid_paint(color.0, color.1, color.2, alpha),
+        &round_stroke(width),
+        Transform::default(),
+        None,
+    );
+}
+
+/// Strokes `path` with an outline and a core, recording their bounds.
 fn stroke_inked(
     canvas: &mut Pixmap,
+    bounds: &mut DrawBounds,
     path: &Path,
     color: (u8, u8, u8),
     outline_width: f32,
     core_width: f32,
     alpha: u8,
 ) {
-    let (r, g, b) = color;
-    canvas.stroke_path(
+    stroke_recorded(canvas, bounds, path, (0, 0, 0), outline_width, alpha);
+    stroke_recorded(canvas, bounds, path, color, core_width, alpha);
+}
+
+/// Fills `path` and records its bounds; a fill extends exactly to the path.
+fn fill_inked(
+    canvas: &mut Pixmap,
+    bounds: &mut DrawBounds,
+    path: &Path,
+    color: (u8, u8, u8),
+    alpha: u8,
+) {
+    bounds.add_path(path, Transform::default(), 0.0);
+    canvas.fill_path(
         path,
-        &solid_paint(0, 0, 0, alpha),
-        &round_stroke(outline_width),
-        Transform::default(),
-        None,
-    );
-    canvas.stroke_path(
-        path,
-        &solid_paint(r, g, b, alpha),
-        &round_stroke(core_width),
+        &solid_paint(color.0, color.1, color.2, alpha),
+        FillRule::Winding,
         Transform::default(),
         None,
     );
@@ -352,7 +620,12 @@ fn add_snowflake(
     dots.push_circle(cx, cy, radius * 0.11);
 }
 
-fn draw_comic_burst(canvas: &mut Pixmap, b: &ImpactBurst, effect_scale: f32) {
+fn draw_comic_burst(
+    canvas: &mut Pixmap,
+    b: &ImpactBurst,
+    effect_scale: f32,
+    bounds: &mut DrawBounds,
+) {
     let cx = HOTSPOT_X as f32;
     let cy = HOTSPOT_Y as f32;
     let heat_factor = 1.0 + b.heat_at_spawn * HEAT_GROWTH;
@@ -403,20 +676,16 @@ fn draw_comic_burst(canvas: &mut Pixmap, b: &ImpactBurst, effect_scale: f32) {
     }
 
     if let Some(rays_path) = rays_pb.finish() {
-        canvas.stroke_path(
+        // The black outline stroke is the widest thing the rays draw.
+        stroke_recorded(
+            canvas,
+            bounds,
             &rays_path,
-            &solid_paint(0, 0, 0, 255),
-            &round_stroke(4.5 * effect_scale),
-            Transform::default(),
-            None,
+            (0, 0, 0),
+            4.5 * effect_scale,
+            255,
         );
-        canvas.fill_path(
-            &rays_path,
-            &solid_paint(r_col, g_col, b_col, 255),
-            FillRule::Winding,
-            Transform::default(),
-            None,
-        );
+        fill_inked(canvas, bounds, &rays_path, (r_col, g_col, b_col), 255);
     }
 
     if b.heat_at_spawn >= 2.2 {
@@ -449,6 +718,7 @@ fn draw_comic_burst(canvas: &mut Pixmap, b: &ImpactBurst, effect_scale: f32) {
                         (2.5 + b.heat_at_spawn * 0.25).min(5.5) * arc_pop * effect_scale;
                     stroke_inked(
                         canvas,
+                        bounds,
                         &arc_path,
                         (r_col, g_col, b_col),
                         arc_thick + 3.8 * effect_scale,
@@ -461,7 +731,12 @@ fn draw_comic_burst(canvas: &mut Pixmap, b: &ImpactBurst, effect_scale: f32) {
     }
 }
 
-fn draw_winter_burst(canvas: &mut Pixmap, b: &ImpactBurst, effect_scale: f32) {
+fn draw_winter_burst(
+    canvas: &mut Pixmap,
+    b: &ImpactBurst,
+    effect_scale: f32,
+    bounds: &mut DrawBounds,
+) {
     let cx = HOTSPOT_X as f32;
     let cy = HOTSPOT_Y as f32;
     let heat_factor = 1.0 + b.heat_at_spawn * HEAT_GROWTH;
@@ -490,8 +765,10 @@ fn draw_winter_burst(canvas: &mut Pixmap, b: &ImpactBurst, effect_scale: f32) {
         add_snowflake(&mut ink, &mut dots, fx, fy, radius, rotation);
 
         if let Some(ink_path) = ink.finish() {
+            // The outline stroke is the widest thing the snowflake draws.
             stroke_inked(
                 canvas,
+                bounds,
                 &ink_path,
                 (r_col, g_col, b_col),
                 (radius * 0.14).max(0.9),
@@ -501,23 +778,11 @@ fn draw_winter_burst(canvas: &mut Pixmap, b: &ImpactBurst, effect_scale: f32) {
         }
 
         if let Some(dot_path) = dots.finish() {
-            canvas.fill_path(
-                &dot_path,
-                &solid_paint(0, 0, 0, 255),
-                FillRule::Winding,
-                Transform::default(),
-                None,
-            );
+            fill_inked(canvas, bounds, &dot_path, (0, 0, 0), 255);
             let mut core = PathBuilder::new();
             core.push_circle(fx, fy, radius * 0.09);
             if let Some(core_path) = core.finish() {
-                canvas.fill_path(
-                    &core_path,
-                    &solid_paint(r_col, g_col, b_col, 255),
-                    FillRule::Winding,
-                    Transform::default(),
-                    None,
-                );
+                fill_inked(canvas, bounds, &core_path, (r_col, g_col, b_col), 255);
             }
         }
     }
@@ -545,6 +810,7 @@ fn draw_winter_burst(canvas: &mut Pixmap, b: &ImpactBurst, effect_scale: f32) {
             let alpha = (220.0 * ring_pop) as u8;
             stroke_inked(
                 canvas,
+                bounds,
                 &ring_path,
                 (r_col, g_col, b_col),
                 thickness + 3.0 * effect_scale,
@@ -557,10 +823,182 @@ fn draw_winter_burst(canvas: &mut Pixmap, b: &ImpactBurst, effect_scale: f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_snowflake, hand_svg, winter_color, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y};
+    use super::{
+        add_snowflake, fill_inked, hand_svg, stroke_recorded, winter_color, DirtyRect, DrawBounds,
+        PokeAnimator, TapEffect, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y,
+    };
     use crate::hand_art::{HandStyle, HAND_STYLES};
     use resvg::usvg::{Options, Tree};
-    use tiny_skia::PathBuilder;
+    use tiny_skia::{PathBuilder, Pixmap, Rect};
+
+    /// Renders a frame into a fresh buffer and checks the dirty-region
+    /// invariant on its own terms: every visible canvas pixel is inside the
+    /// tracked dirty rectangle, and nothing outside it was written to the
+    /// destination buffer.
+    fn render_and_check(
+        animator: &mut PokeAnimator,
+        dpi_scale: f32,
+        user_scale: f32,
+        style: HandStyle,
+    ) -> DirtyRect {
+        let mut dst = vec![0u8; (CANVAS_SIZE * CANVAS_SIZE * 4) as usize];
+        let dirty = animator.render_bgra(&mut dst, dpi_scale, user_scale, style);
+
+        let canvas = animator.canvas_data();
+        for y in 0..CANVAS_SIZE as i32 {
+            for x in 0..CANVAS_SIZE as i32 {
+                let offset = (y as usize * CANVAS_SIZE as usize + x as usize) * 4;
+                if canvas[offset + 3] != 0 {
+                    assert!(
+                        dirty.contains_point(x, y),
+                        "visible canvas pixel ({x}, {y}) outside the dirty rect {dirty:?}"
+                    );
+                }
+                if !dirty.contains_point(x, y) {
+                    assert_eq!(
+                        &dst[offset..offset + 4],
+                        &[0, 0, 0, 0],
+                        "destination pixel ({x}, {y}) outside the dirty rect was written"
+                    );
+                }
+            }
+        }
+        dirty
+    }
+
+    #[test]
+    fn ink_helpers_record_the_reach_of_what_they_draw() {
+        // A horizontal line at y=100 from x=20 to x=120: the ink can only
+        // extend sideways from it by half the stroke width.
+        let mut ink = PathBuilder::new();
+        ink.move_to(20.0, 100.0);
+        ink.line_to(120.0, 100.0);
+        let path = ink.finish().expect("line path");
+
+        let mut canvas = Pixmap::new(256, 256).expect("canvas");
+        let mut bounds = DrawBounds::default();
+        stroke_recorded(&mut canvas, &mut bounds, &path, (255, 255, 255), 10.0, 255);
+        let recorded = bounds.bounds.expect("stroke bounds");
+        assert!(recorded.left() <= 15.0);
+        assert!(recorded.right() >= 125.0);
+        assert!(recorded.top() <= 95.0);
+        assert!(recorded.bottom() >= 105.0);
+
+        let mut filled = DrawBounds::default();
+        fill_inked(&mut canvas, &mut filled, &path, (255, 255, 255), 255);
+        let recorded = filled.bounds.expect("fill bounds");
+        assert!(recorded.left() <= 20.0 && recorded.right() >= 120.0);
+        assert!(recorded.top() >= 95.0 && recorded.bottom() <= 105.0);
+    }
+
+    #[test]
+    fn dirty_rect_union_covers_both_rectangles() {
+        let a = DirtyRect::from_ltrb(10, 20, 30, 40);
+        let b = DirtyRect::from_ltrb(50, 5, 60, 25);
+        assert_eq!(a.union(b), DirtyRect::from_ltrb(10, 5, 60, 40));
+        assert_eq!(b.union(a), a.union(b));
+        assert_eq!(a.union(DirtyRect::EMPTY), a);
+        assert_eq!(DirtyRect::EMPTY.union(a), a);
+    }
+
+    #[test]
+    fn dirty_rect_pads_then_clips_to_the_canvas() {
+        let padded = DirtyRect::from_ltrb(2, 3, 10, 12)
+            .padded(4)
+            .clipped(CANVAS_SIZE as i32, CANVAS_SIZE as i32);
+        assert_eq!(padded, DirtyRect::from_ltrb(0, 0, 14, 16));
+
+        let corner = DirtyRect::from_ltrb(505, 505, 512, 512)
+            .padded(8)
+            .clipped(CANVAS_SIZE as i32, CANVAS_SIZE as i32);
+        assert_eq!(corner, DirtyRect::from_ltrb(497, 497, 512, 512));
+    }
+
+    #[test]
+    fn dirty_rect_clipping_can_empty_a_rect() {
+        let off_left = DirtyRect::from_ltrb(-50, 10, -10, 30)
+            .padded(4)
+            .clipped(CANVAS_SIZE as i32, CANVAS_SIZE as i32);
+        assert!(off_left.is_empty());
+        let off_right = DirtyRect::from_ltrb(520, 10, 540, 30)
+            .padded(4)
+            .clipped(CANVAS_SIZE as i32, CANVAS_SIZE as i32);
+        assert!(off_right.is_empty());
+    }
+
+    #[test]
+    fn dirty_rect_from_bounds_rounds_outward() {
+        let rect = Rect::from_ltrb(10.2, 20.7, 30.1, 40.9);
+        assert_eq!(
+            DirtyRect::from_bounds(rect),
+            DirtyRect::from_ltrb(10, 20, 31, 41)
+        );
+        assert!(DirtyRect::from_bounds(None).is_empty());
+    }
+
+    #[test]
+    fn dirty_rect_contains_its_own_pixels_but_not_the_far_edge() {
+        let rect = DirtyRect::from_ltrb(10, 20, 30, 40);
+        assert!(rect.contains_point(10, 20));
+        assert!(rect.contains_point(29, 39));
+        assert!(!rect.contains_point(30, 39));
+        assert!(!rect.contains_point(29, 40));
+        assert!(!rect.contains_point(9, 20));
+    }
+
+    #[test]
+    fn dirty_rect_contains_every_visible_pixel_across_states_and_styles() {
+        for index in 0..HAND_STYLES.len() {
+            let style = HandStyle::from_index(index as u8);
+            let mut animator = PokeAnimator::new();
+
+            // Settled Hand.
+            render_and_check(&mut animator, 1.0, 1.0, style);
+
+            // Mid-Poke, with an Impact burst alive.
+            animator.poke(TapEffect::COMIC);
+            for _ in 0..3 {
+                animator.step(0.016, 1.0);
+            }
+            render_and_check(&mut animator, 1.0, 1.0, style);
+
+            // A burst's lifetime frame by frame, with a larger DPI and Hand Size.
+            for _ in 0..8 {
+                animator.decay_heat(0.016);
+                animator.step(0.016, 1.0);
+                render_and_check(&mut animator, 1.5, 1.75, style);
+            }
+
+            // The other Impact effect.
+            animator.poke(TapEffect::WINTER);
+            for _ in 0..6 {
+                animator.step(0.016, 1.0);
+                render_and_check(&mut animator, 1.0, 1.0, style);
+            }
+        }
+    }
+
+    #[test]
+    fn clearing_only_the_previous_bounds_leaves_no_stale_pixels() {
+        for index in 0..HAND_STYLES.len() {
+            let style = HandStyle::from_index(index as u8);
+            let other = HandStyle::from_index(((index + 1) % HAND_STYLES.len()) as u8);
+
+            let mut animator = PokeAnimator::new();
+            render_and_check(&mut animator, 1.0, 1.0, other);
+            render_and_check(&mut animator, 1.0, 1.0, style);
+
+            let mut fresh = PokeAnimator::new();
+            let mut fresh_dst = vec![0u8; (CANVAS_SIZE * CANVAS_SIZE * 4) as usize];
+            fresh.render_bgra(&mut fresh_dst, 1.0, 1.0, style);
+
+            assert_eq!(
+                animator.canvas_data(),
+                fresh.canvas_data(),
+                "the previous frame's pixels were not cleared before drawing the next frame"
+            );
+        }
+    }
 
     #[test]
     fn hotspot_and_canvas_are_unchanged() {
@@ -586,6 +1024,49 @@ mod tests {
         assert!(mid.0 < 255 && mid.0 > 120);
         assert!(mid.1 < 255 && mid.1 > 190);
         assert_eq!(mid.2, 255);
+    }
+
+    #[test]
+    fn a_fresh_animator_is_at_rest_and_a_poke_starts_it() {
+        let mut animator = PokeAnimator::new();
+        assert!(!animator.is_animating());
+        animator.poke(TapEffect::COMIC);
+        assert!(animator.is_animating());
+    }
+
+    #[test]
+    fn heat_decays_on_the_wall_clock_even_without_frames() {
+        let mut animator = PokeAnimator::new();
+        animator.poke(TapEffect::COMIC);
+        let heat = animator.combo_heat;
+        animator.decay_heat(0.5);
+        assert!((animator.combo_heat - heat * (-0.8f32).exp()).abs() < 1e-6);
+        animator.decay_heat(10.0);
+        assert_eq!(animator.combo_heat, 0.0);
+    }
+
+    #[test]
+    fn steps_alone_do_not_decay_heat() {
+        let mut animator = PokeAnimator::new();
+        animator.poke(TapEffect::COMIC);
+        let heat = animator.combo_heat;
+        animator.step(0.016, 1.0);
+        assert_eq!(animator.combo_heat, heat);
+        // But a decayed heat changes the spring target the next step uses.
+        animator.decay_heat(1.0);
+        assert!(animator.combo_heat < heat);
+    }
+
+    #[test]
+    fn a_poked_animator_settles_again() {
+        let mut animator = PokeAnimator::new();
+        animator.poke(TapEffect::WINTER);
+        for _ in 0..200 {
+            animator.decay_heat(0.05);
+            animator.step(0.05, 1.0);
+        }
+        assert_eq!(animator.combo_heat, 0.0);
+        assert!(!animator.is_animating(), "everything should have settled");
     }
 
     #[test]

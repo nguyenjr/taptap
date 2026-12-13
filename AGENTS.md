@@ -5,7 +5,7 @@ Windows-only Rust app: Win32 overlay driven by the `windows` 0.58 crate. Require
 ## Commands
 
 - One-time setup: `git config core.hooksPath .githooks` enables `.githooks/pre-push`, which rejects direct pushes to `main`.
-- `cargo build --release` — shippable binary at `target\release\taptap.exe`. Release enables `windows_subsystem = "windows"` (no console), `opt-level="z"`, LTO, strip.
+- `cargo build --release` — shippable binary at `target\release\taptap.exe`. Release enables `windows_subsystem = "windows"` (no console) and speed optimization (`opt-level = 3`), with LTO, `codegen-units = 1` and strip.
 - `cargo run` / `cargo build` — debug keeps a console. `Effect::Notify` shows user-visible messages in a message box; debug builds also print failures to `eprintln!`.
 - `cargo test` — all tests are inline `#[cfg(test)] mod tests` in `src/*.rs`; there are no integration tests.
   - `cargo test app::tests` — pure state-machine tests via `FakePlatform`; no GUI needed.
