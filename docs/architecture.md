@@ -12,6 +12,7 @@
 - `src/audio.rs` synthesizes all five WAVs in memory at startup (rodio, `wav` feature only); no audio assets. `CLICK_SOUNDS` in `settings.rs` is the append-only Click Sound registry (id, menu id, label, `wav` synthesis fn): `SoundPreset` is its index, so a new sound is a row there plus its synthesis function in `audio.rs`.
 - `src/cursor.rs` swaps all 13 system cursors for a blank cursor and restores them on shutdown, panic, Ctrl-C and Ctrl-close; a hidden watchdog child process (`--restore-cursors`) restores them if the app is force-killed — don't leave cursors hidden while debugging.
 - Settings: `%APPDATA%\taptap\settings.txt` (or `settings.txt` in cwd when `APPDATA` unset), `key=value` for `scale_pct`/`hand_style`/`tap_effect`/`sound`/`volume` and five `hotkey_*` entries in `<mods>:<vk>` decimal form; saved via temp file + rename. Scale clamps to 50–200, volume to 0–100.
+- `src/error_log.rs` — release builds have no console, so failures are also appended to `%APPDATA%\taptap\taptap.log` (timestamp, short message, detail) and the log is capped at `MAX_LOG_BYTES` by dropping the oldest entries. `format_entry` and `append` are the pure/testable parts; `main.rs` supplies the timestamp and the failure sites.
 
 ## main.rs landmarks
 
