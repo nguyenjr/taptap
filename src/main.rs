@@ -51,9 +51,11 @@ use windows::Win32::Graphics::Gdi::{
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, TEXTMETRICW,
     TRANSPARENT,
 };
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, SetEvent, WaitForSingleObject,
+    CreateEventW, CreateMutexW, GetCurrentProcessId, OpenProcess, OpenProcessToken, SetEvent,
+    WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Controls::{
     GetComboBoxInfo, InitCommonControlsEx, COMBOBOXINFO, EM_SETRECT, ICC_BAR_CLASSES,
@@ -125,6 +127,13 @@ const TOPMOST_PERIOD: Duration = Duration::from_secs(1);
 /// self-heals within about a second instead of freezing the Overlay.
 const IDLE_BACKSTOP: Duration = Duration::from_secs(1);
 
+/// Posted by the render thread when the foreground window becomes more
+/// elevated than this process: Windows stops delivering input to our
+/// low-level hook (UIPI), so the Overlay pauses and the pointer is restored.
+const WM_APP_PAUSE_INPUT: u32 = WM_APP + 1;
+/// Posted when the foreground window is no longer more elevated.
+const WM_APP_RESUME_INPUT: u32 = WM_APP + 2;
+
 /// How long the render thread may block before it must wake again: the time
 /// left until the next topmost re-assert while the Overlay is active (so the
 /// re-assert also happens while blocked), never longer than the idle backstop.
@@ -177,6 +186,77 @@ fn frame_decision(active: bool, animating: bool, changed: bool, painted: bool) -
         return FrameDecision::WaitForWake;
     }
     FrameDecision::Paint
+}
+
+/// Whether the Overlay must pause: input is going to a window more elevated
+/// than this process, where Windows does not deliver low-level hook events.
+fn pause_input(foreground_elevated: bool, self_elevated: bool) -> bool {
+    foreground_elevated && !self_elevated
+}
+
+/// Caches the elevation of the current foreground window, re-querying its
+/// token only when the foreground window changes.
+struct ForegroundWatch {
+    cached: Option<(isize, bool)>,
+}
+
+impl ForegroundWatch {
+    fn new() -> Self {
+        Self { cached: None }
+    }
+
+    fn should_pause(&mut self, self_elevated: bool) -> bool {
+        pause_input(self.foreground_elevated(), self_elevated)
+    }
+
+    fn foreground_elevated(&mut self) -> bool {
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.is_invalid() {
+            return false;
+        }
+        let raw = hwnd.0 as isize;
+        if let Some((cached, elevated)) = self.cached {
+            if cached == raw {
+                return elevated;
+            }
+        }
+        let elevated = unsafe {
+            let mut process_id = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut process_id));
+            process_is_elevated(process_id).unwrap_or(true)
+        };
+        self.cached = Some((raw, elevated));
+        elevated
+    }
+}
+
+/// Whether a process runs with an elevated token. `None` when the process
+/// cannot be queried; callers treat that as elevated.
+fn process_is_elevated(process_id: u32) -> Option<bool> {
+    if process_id == 0 {
+        return Some(false);
+    }
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id).ok()?;
+        let mut token = HANDLE::default();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token).is_ok();
+        let _ = CloseHandle(process);
+        if !opened {
+            return None;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut returned = 0u32;
+        let queried = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elevation as *mut _ as *mut _),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        queried.then_some(elevation.TokenIsElevated != 0)
+    }
 }
 
 /// Auto-reset Win32 event that wakes the render thread: every path that can
@@ -2325,6 +2405,9 @@ fn run_render_thread(
         let mut last_topmost: Option<Instant> = None;
         let mut last_heat_tick = Instant::now();
         let mut snapshot_cache = SnapshotCache::new(&ctx.state);
+        let self_elevated = process_is_elevated(GetCurrentProcessId()).unwrap_or(false);
+        let mut foreground = ForegroundWatch::new();
+        let mut input_paused = false;
 
         while ctx.running.load(Ordering::Relaxed) {
             let now = Instant::now();
@@ -2357,17 +2440,37 @@ fn run_render_thread(
             last_heat_tick = now;
             animator.retarget(snapshot.scale_pct as f32 / 100.0);
 
+            // A more elevated foreground window (Task Manager, an admin
+            // console) is invisible to the low-level hook, so the Hand would
+            // freeze with the pointer hidden. Pause instead, and resume when
+            // it is gone.
+            let should_pause = foreground.should_pause(self_elevated);
+            if should_pause != input_paused {
+                input_paused = should_pause;
+                let message = if input_paused {
+                    WM_APP_PAUSE_INPUT
+                } else {
+                    WM_APP_RESUME_INPUT
+                };
+                let _ = PostMessageW(hwnd, message, WPARAM(0), LPARAM(0));
+            }
+
             let (mx, my) = ctx.mouse_position();
             let changed = (mx, my) != last_position || last_snapshot != Some(snapshot);
             let animating = snapshot.active && animator.is_animating();
 
             // Topmost on input happens at once, even when the paint is paced;
             // otherwise it is re-asserted at most once per second while active.
-            if snapshot.active && force_topmost {
+            if snapshot.active && !input_paused && force_topmost {
                 assert_topmost(hwnd, &mut last_topmost, now);
             }
 
-            match frame_decision(snapshot.active, animating, changed, painted) {
+            match frame_decision(
+                snapshot.active && !input_paused,
+                animating,
+                changed,
+                painted,
+            ) {
                 FrameDecision::WaitForWake => {
                     // Nothing to draw: block until the wake event signals.
                     // Every path that can change what is drawn signals it, so
@@ -2383,11 +2486,11 @@ fn run_render_thread(
                     flush_profile(&mut profiler);
                     last_paint = None;
                     let since_topmost = last_topmost.map(|at| now.saturating_duration_since(at));
-                    let timeout = blocking_timeout(snapshot.active, since_topmost);
+                    let timeout = blocking_timeout(snapshot.active && !input_paused, since_topmost);
                     let signaled = ctx.wait_for_wake(timeout.as_millis() as u32);
                     // A timed-out wait while active means the topmost period
                     // elapsed during it: re-assert it now.
-                    if !signaled && snapshot.active {
+                    if !signaled && snapshot.active && !input_paused {
                         assert_topmost(hwnd, &mut last_topmost, Instant::now());
                     }
                     // Reset the animation clock so the next step uses a
@@ -2756,6 +2859,7 @@ struct Win32Platform {
     error_tx: Sender<String>,
     startup_failures: Vec<String>,
     started: bool,
+    input_paused: bool,
     status: Option<StatusWindow>,
     window_class: Option<(PCWSTR, HINSTANCE)>,
     settings_dialog: Option<SettingsDialog>,
@@ -2792,6 +2896,7 @@ impl Win32Platform {
             error_tx,
             startup_failures: initial_failures,
             started: false,
+            input_paused: false,
             status,
             window_class,
             settings_dialog: None,
@@ -2926,6 +3031,36 @@ impl Win32Platform {
         SettingsMessage::Ignored
     }
 
+    /// Pauses or resumes the Overlay while a more elevated foreground window
+    /// is in front: the hook cannot see its input, so the pointer is given
+    /// back instead of freezing the Hand with the cursors hidden.
+    fn set_input_paused(&mut self, paused: bool) {
+        if self.input_paused == paused {
+            return;
+        }
+        self.input_paused = paused;
+        let snapshot = self.state.snapshot();
+        unsafe {
+            if paused {
+                cursor::restore_system_cursors();
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+                if let Some(status) = &mut self.status {
+                    status.hide();
+                }
+            } else if snapshot.active {
+                if cursor_hiding_enabled() {
+                    cursor::hide_system_cursors();
+                }
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                if snapshot.presentation && PRESENTATION_HOTKEY_REGISTERED.load(Ordering::SeqCst) {
+                    if let Some(status) = &mut self.status {
+                        status.show();
+                    }
+                }
+            }
+        }
+    }
+
     fn apply_theme(&mut self) {
         let mode = resolve_theme_mode();
         if let Some(dialog) = &self.settings_dialog {
@@ -2968,6 +3103,16 @@ impl Platform for Win32Platform {
                 WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED
             ) {
                 self.apply_theme();
+                continue;
+            }
+
+            if self.msg.message == WM_APP_PAUSE_INPUT {
+                self.set_input_paused(true);
+                continue;
+            }
+
+            if self.msg.message == WM_APP_RESUME_INPUT {
+                self.set_input_paused(false);
                 continue;
             }
 
@@ -3091,20 +3236,24 @@ impl Platform for Win32Platform {
                     self.pending.push_back(Event::PresentationUnavailable);
                 }
                 self.controls.sync_all(snapshot);
-                unsafe {
-                    if snapshot.active {
-                        if cursor_hiding_enabled() {
-                            cursor::hide_system_cursors();
+                if !self.input_paused {
+                    unsafe {
+                        if snapshot.active {
+                            if cursor_hiding_enabled() {
+                                cursor::hide_system_cursors();
+                            }
+                            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                        } else {
+                            cursor::restore_system_cursors();
+                            let _ = ShowWindow(self.hwnd, SW_HIDE);
                         }
-                        let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-                    } else {
-                        cursor::restore_system_cursors();
-                        let _ = ShowWindow(self.hwnd, SW_HIDE);
                     }
                 }
                 if let Some(status) = &mut self.status {
                     status.set_hotkeys(snapshot.hotkeys);
-                    if snapshot.active
+                    if self.input_paused {
+                        status.hide();
+                    } else if snapshot.active
                         && snapshot.presentation
                         && PRESENTATION_HOTKEY_REGISTERED.load(Ordering::SeqCst)
                     {
@@ -3614,6 +3763,19 @@ mod tests {
         assert!(line.starts_with("frames=1"), "{line}");
         assert!(line.contains("fps=n/a"), "{line}");
         assert_eq!(profiler.flush(), None, "flush drains the samples");
+    }
+
+    #[test]
+    fn a_more_elevated_foreground_pauses_the_overlay() {
+        assert!(pause_input(true, false));
+        assert!(!pause_input(true, true), "we are elevated too");
+        assert!(!pause_input(false, false));
+        assert!(!pause_input(false, true));
+    }
+
+    #[test]
+    fn the_system_idle_process_counts_as_not_elevated() {
+        assert_eq!(process_is_elevated(0), Some(false));
     }
 
     #[test]
