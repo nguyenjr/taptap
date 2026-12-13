@@ -2,7 +2,7 @@
 
 - `src/main.rs` — entrypoint and all Win32: layered window, Presentation Mode status window, Settings dialog, low-level mouse hook, tray menu, render thread, message loop, single-instance mutex `Local\TapTap_SingleInstance_Mutex` (second launch shows an "already running" message then exits).
 - `src/overlay_state.rs` — Overlay State is the single authority for Active, Presentation Mode, Hand Style, Hand Size, Tap Effect, Click Sound, Volume and the hotkey map, plus per-session failure-notification bookkeeping; `snapshot()` / `apply(Command)` are its interface, with atomics hidden as implementation detail.
-- `src/platform.rs` — `Platform` trait and `Event`/`Effect` enums are the seam; test-only `FakePlatform` lets logic be tested without Windows. State changes cross it as one `StateChanged` effect, not per-value writes.
+- `src/platform.rs` — `Platform` trait and `Event`/`Effect` enums are the seam; test-only `FakePlatform` lets logic be tested without Windows. State changes cross it as one `StateChanged` effect, not per-value writes; a control previewing a value (slider drag) emits `PreviewChanged`, which only wakes the render thread, and the final commit emits `StateChanged`.
 - `src/app.rs` — maps events to commands and emits side effects; review rules live in `CODING_STANDARDS.md`.
 - When adding or debugging native controls, notifications or UI, read `docs/notes/win32-ui-facts.md`.
 - Hotkeys: `HOTKEYS` and `HOTKEY_IDS` in `platform.rs` fix action order and IDs; `HOTKEY_BINDINGS` in `main.rs` holds display-label templates; registered bindings come from the hotkey map in `settings.rs`. A new/changed hotkey means editing those tables in the same order, the map defaults, `app.rs` mapping and the README table.
