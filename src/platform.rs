@@ -62,6 +62,7 @@ pub enum Event {
     MessageLoopFailed,
     SettingsLoaded(Settings),
     SettingsChanged(Settings),
+    SettingsPreview(Settings),
     OpenSettings,
     SettingsLoadFailed(String),
     SettingsSaveFailed(String),

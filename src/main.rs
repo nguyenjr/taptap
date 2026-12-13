@@ -59,7 +59,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Controls::{
     GetComboBoxInfo, InitCommonControlsEx, COMBOBOXINFO, EM_SETRECT, ICC_BAR_CLASSES,
-    INITCOMMONCONTROLSEX, TBM_SETPOS, TBM_SETRANGE, TBM_SETTICFREQ, TBS_AUTOTICKS,
+    INITCOMMONCONTROLSEX, TBM_SETPOS, TBM_SETRANGE, TBM_SETTICFREQ, TBS_AUTOTICKS, TB_THUMBTRACK,
 };
 use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -1371,6 +1371,14 @@ enum SettingsIntent {
 fn hotkey_index(id: usize) -> Option<usize> {
     id.checked_sub(ID_HOTKEY_BASE)
         .filter(|index| *index < HOTKEY_BINDINGS.len())
+}
+
+/// True while a trackbar thumb moves: these notifications only preview.
+/// Release (`TB_THUMBPOSITION`/`TB_ENDTRACK`) and discrete steps persist.
+fn slider_previews(wparam: usize) -> bool {
+    // The low word is the notification; for TB_THUMBTRACK the high word is
+    // the thumb position.
+    (wparam & 0xFFFF) as u32 == TB_THUMBTRACK
 }
 
 fn settings_intent(id: usize, notification: usize) -> SettingsIntent {
@@ -2924,8 +2932,9 @@ impl Win32Platform {
             let notification = (msg.wParam.0 >> 16) & 0xFFFF;
             match settings_intent(id, notification) {
                 SettingsIntent::Close => {
+                    let event = dialog.read_controls();
                     dialog.close();
-                    return SettingsMessage::Handled;
+                    return SettingsMessage::Event(event);
                 }
                 SettingsIntent::RestoreDefaults => {
                     return SettingsMessage::Event(dialog.restore_defaults())
@@ -2969,7 +2978,19 @@ impl Win32Platform {
         }
 
         if msg.message == WM_HSCROLL && msg.hwnd == dialog.hwnd {
-            return SettingsMessage::Event(dialog.read_controls());
+            // Trackbars send one WM_HSCROLL per position while a thumb moves:
+            // preview while dragging, persist on release or a discrete step.
+            let event = dialog.read_controls();
+            return if slider_previews(msg.wParam.0) {
+                match event {
+                    Event::SettingsChanged(settings) => {
+                        SettingsMessage::Event(Event::SettingsPreview(settings))
+                    }
+                    other => SettingsMessage::Event(other),
+                }
+            } else {
+                SettingsMessage::Event(event)
+            };
         }
 
         if msg.message == WM_ACTIVATE
@@ -2982,8 +3003,9 @@ impl Win32Platform {
         }
 
         if msg.message == WM_CLOSE && msg.hwnd == dialog.hwnd {
+            let event = dialog.read_controls();
             dialog.close();
-            return SettingsMessage::Handled;
+            return SettingsMessage::Event(event);
         }
 
         if msg.message == WM_KEYDOWN
@@ -3538,6 +3560,28 @@ mod tests {
             settings_intent(ID_RESTORE_DEFAULTS, BN_KILLFOCUS as usize),
             SettingsIntent::Ignore
         );
+    }
+
+    #[test]
+    fn slider_dragging_previews_and_every_other_notification_persists() {
+        assert!(slider_previews(TB_THUMBTRACK as usize));
+        // The high word carries the thumb position and must not matter.
+        assert!(slider_previews(TB_THUMBTRACK as usize | (57 << 16)));
+        for notification in [
+            windows::Win32::UI::Controls::TB_LINEUP,
+            windows::Win32::UI::Controls::TB_LINEDOWN,
+            windows::Win32::UI::Controls::TB_PAGEUP,
+            windows::Win32::UI::Controls::TB_PAGEDOWN,
+            windows::Win32::UI::Controls::TB_THUMBPOSITION,
+            windows::Win32::UI::Controls::TB_TOP,
+            windows::Win32::UI::Controls::TB_BOTTOM,
+            windows::Win32::UI::Controls::TB_ENDTRACK,
+        ] {
+            assert!(
+                !slider_previews(notification as usize | (57 << 16)),
+                "TB code {notification} should persist"
+            );
+        }
     }
 
     #[test]
