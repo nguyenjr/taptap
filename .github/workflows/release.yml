@@ -10,6 +10,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       # A tag may point at any commit; gate publishing on the same checks as
       # .github/workflows/checks.yml so a red commit cannot be released.
