@@ -1,6 +1,6 @@
 use crate::overlay_state::{Command, OverlayState};
 use crate::platform::{Effect, Event, Hotkey, MenuAction, NotifyKind, Platform};
-use crate::settings::HotkeyMap;
+use crate::settings::{HotkeyMap, Settings};
 use std::sync::Arc;
 
 pub struct App {
@@ -80,31 +80,25 @@ impl App {
             }
             Event::SettingsLoaded(settings) => {
                 self.state.apply(Command::SettingsLoaded(settings));
+                self.state.note_persisted(self.state.settings());
                 platform.emit(Effect::RegisterHotkeys(settings.hotkeys));
                 platform.emit(Effect::StateChanged);
             }
             Event::SettingsChanged(settings) => {
-                let previous = self.state.settings();
-                self.state.apply(Command::SettingsLoaded(settings));
-                let updated = self.state.settings();
-                if previous == updated {
-                    return;
-                }
-                if previous.sound != updated.sound {
-                    platform.emit(Effect::PreviewClickSound(updated.sound));
-                }
-                platform.emit(Effect::SaveSettings(updated));
-                if previous.hotkeys != updated.hotkeys {
-                    platform.emit(Effect::RegisterHotkeys(updated.hotkeys));
-                }
-                platform.emit(Effect::StateChanged);
+                self.change_settings(settings, platform, true);
+            }
+            Event::SettingsPreview(settings) => {
+                self.change_settings(settings, platform, false);
             }
             Event::OpenSettings => platform.emit(Effect::OpenSettings),
             Event::SettingsLoadFailed(message) => {
                 platform.emit(Effect::RegisterHotkeys(HotkeyMap::default()));
                 self.report_failure(message, platform);
             }
-            Event::SettingsSaveFailed(message) => self.report_failure(message, platform),
+            Event::SettingsSaveFailed(message) => {
+                self.state.invalidate_persisted();
+                self.report_failure(message, platform);
+            }
             Event::StartupFailed(messages) => self.report_failures(messages, platform),
             Event::RenderFailed(message) => {
                 self.report_failure(message, platform);
@@ -115,6 +109,37 @@ impl App {
                 self.shutdown(platform, true);
             }
             Event::Shutdown => self.shutdown(platform, false),
+        }
+    }
+
+    /// Apply a Settings value from a control. A commit (`persist`) also writes
+    /// the file, re-registers hotkeys and re-syncs the tray; a preview only
+    /// wakes the render thread.
+    fn change_settings(&mut self, settings: Settings, platform: &mut dyn Platform, persist: bool) {
+        let previous = self.state.settings();
+        self.state.apply(Command::SettingsLoaded(settings));
+        let updated = self.state.settings();
+        let changed = previous != updated;
+        if changed && previous.sound != updated.sound {
+            platform.emit(Effect::PreviewClickSound(updated.sound));
+        }
+        if !persist {
+            if changed {
+                platform.emit(Effect::PreviewChanged);
+            }
+            return;
+        }
+        // A preview may already have applied the final value, so the commit
+        // can be a state no-op that still has to persist the change.
+        let unsaved = self.state.take_unsaved(updated);
+        if let Some(unsaved) = unsaved {
+            platform.emit(Effect::SaveSettings(unsaved));
+        }
+        if changed && previous.hotkeys != updated.hotkeys {
+            platform.emit(Effect::RegisterHotkeys(updated.hotkeys));
+        }
+        if changed || unsaved.is_some() {
+            platform.emit(Effect::StateChanged);
         }
     }
 
@@ -154,7 +179,10 @@ impl App {
         self.state.apply(command);
         platform.emit(Effect::StateChanged);
         if persists {
-            platform.emit(Effect::SaveSettings(self.state.settings()));
+            let settings = self.state.settings();
+            if let Some(unsaved) = self.state.take_unsaved(settings) {
+                platform.emit(Effect::SaveSettings(unsaved));
+            }
         }
     }
 
@@ -524,6 +552,164 @@ mod tests {
         assert!(platform
             .effects
             .contains(&Effect::PreviewClickSound(SoundPreset::Bell)));
+    }
+
+    #[test]
+    fn a_slider_drag_previews_live_and_saves_once_when_it_ends() {
+        let mut platform = FakePlatform::new(vec![]);
+        let mut app = App::new(Arc::new(OverlayState::new()));
+        app.handle(Event::SettingsLoaded(Settings::default()), &mut platform);
+        platform.effects.clear();
+        for scale_pct in [110, 120, 130] {
+            app.handle(
+                Event::SettingsPreview(Settings {
+                    scale_pct,
+                    ..Default::default()
+                }),
+                &mut platform,
+            );
+        }
+        assert_eq!(app.state().scale_pct, 130);
+        assert_eq!(
+            platform
+                .effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::SaveSettings(_)))
+                .count(),
+            0
+        );
+
+        let final_settings = Settings {
+            scale_pct: 130,
+            ..Default::default()
+        };
+        app.handle(Event::SettingsPreview(final_settings), &mut platform);
+        app.handle(Event::SettingsChanged(final_settings), &mut platform);
+        assert_eq!(
+            platform
+                .effects
+                .iter()
+                .filter(|effect| **effect == Effect::SaveSettings(final_settings))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_drag_from_the_loaded_value_saves_the_release_once() {
+        let mut platform = FakePlatform::new(vec![]);
+        let mut app = App::new(Arc::new(OverlayState::new()));
+        app.handle(
+            Event::SettingsLoaded(Settings {
+                scale_pct: 150,
+                ..Default::default()
+            }),
+            &mut platform,
+        );
+        platform.effects.clear();
+
+        let dragged = Settings {
+            scale_pct: 100,
+            ..Default::default()
+        };
+        app.handle(Event::SettingsPreview(dragged), &mut platform);
+        app.handle(Event::SettingsChanged(dragged), &mut platform);
+
+        let saves: Vec<&Effect> = platform
+            .effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::SaveSettings(_)))
+            .collect();
+        assert_eq!(saves, vec![&Effect::SaveSettings(dragged)]);
+    }
+
+    #[test]
+    fn a_hotkey_change_between_drags_moves_the_save_baseline() {
+        let mut platform = FakePlatform::new(vec![]);
+        let mut app = App::new(Arc::new(OverlayState::new()));
+        app.handle(Event::SettingsLoaded(Settings::default()), &mut platform);
+        app.handle(Event::Hotkey(Hotkey::ScaleUp), &mut platform);
+        platform.effects.clear();
+
+        let dragged = Settings {
+            scale_pct: 100,
+            ..Default::default()
+        };
+        app.handle(Event::SettingsPreview(dragged), &mut platform);
+        app.handle(Event::SettingsChanged(dragged), &mut platform);
+
+        assert_eq!(
+            platform
+                .effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::SaveSettings(_)))
+                .count(),
+            1
+        );
+        assert!(platform.effects.contains(&Effect::SaveSettings(dragged)));
+    }
+
+    #[test]
+    fn a_failed_save_is_retried_on_the_next_identical_commit() {
+        let mut platform = FakePlatform::new(vec![]);
+        let mut app = App::new(Arc::new(OverlayState::new()));
+        let committed = Settings {
+            scale_pct: 120,
+            ..Default::default()
+        };
+        app.handle(Event::SettingsChanged(committed), &mut platform);
+        app.handle(
+            Event::SettingsSaveFailed("Could not save.".to_string()),
+            &mut platform,
+        );
+        platform.effects.clear();
+
+        app.handle(Event::SettingsChanged(committed), &mut platform);
+        assert!(platform.effects.contains(&Effect::SaveSettings(committed)));
+    }
+
+    #[test]
+    fn a_preview_wakes_the_render_thread_without_syncing_the_tray() {
+        let mut platform = FakePlatform::new(vec![]);
+        let mut app = App::new(Arc::new(OverlayState::new()));
+        app.handle(Event::SettingsLoaded(Settings::default()), &mut platform);
+        platform.effects.clear();
+
+        app.handle(
+            Event::SettingsPreview(Settings {
+                scale_pct: 130,
+                ..Default::default()
+            }),
+            &mut platform,
+        );
+
+        assert_eq!(app.state().scale_pct, 130);
+        assert!(!platform.effects.contains(&Effect::StateChanged));
+        assert!(platform.effects.contains(&Effect::PreviewChanged));
+    }
+
+    #[test]
+    fn a_preview_of_a_new_sound_plays_it() {
+        let mut platform = FakePlatform::new(vec![]);
+        let mut app = App::new(Arc::new(OverlayState::new()));
+        app.handle(Event::SettingsLoaded(Settings::default()), &mut platform);
+        platform.effects.clear();
+
+        app.handle(
+            Event::SettingsPreview(Settings {
+                sound: SoundPreset::Bell,
+                ..Default::default()
+            }),
+            &mut platform,
+        );
+
+        assert_eq!(
+            platform.effects,
+            vec![
+                Effect::PreviewClickSound(SoundPreset::Bell),
+                Effect::PreviewChanged
+            ]
+        );
     }
 
     #[test]
