@@ -29,7 +29,7 @@ The state where the Overlay shows the Hand and the System Cursor is hidden.
 _Avoid_: Enabled, on, running
 
 **Presentation Mode**:
-The state where mouse clicks are suppressed while the Hand keeps animating and playing sounds, so you can point at things without activating them. Applies only while Active.
+The state where left and right mouse clicks are suppressed while the Hand keeps animating and playing sounds, so you can point at things without activating them. Middle-click, the back/forward buttons, and scrolling still work. Applies only while Active.
 _Avoid_: Click-blocking mode, pointing mode
 
 **Poke**:

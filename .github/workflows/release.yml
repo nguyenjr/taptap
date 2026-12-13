@@ -12,6 +12,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.0
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      # A tag may point at any commit; gate publishing on the same checks as
+      # .github/workflows/checks.yml so a red commit cannot be released.
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked -- --skip menu_quit_event_is_delivered_on_the_first_message
+      - uses: taiki-e/install-action@cargo-audit
+      - run: cargo audit
       - run: cargo build --release --locked
       - uses: softprops/action-gh-release@v3
         with:
