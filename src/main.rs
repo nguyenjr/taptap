@@ -618,7 +618,6 @@ struct MenuBinding {
     hotkey: Option<Hotkey>,
     action: MenuAction,
     group: MenuGroup,
-    checked: bool,
 }
 
 impl MenuBinding {
@@ -643,7 +642,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: Some(Hotkey::ToggleActive),
             action: MenuAction::ToggleActive,
             group: MenuGroup::Root,
-            checked: true,
         },
         MenuBinding {
             id: "presentation",
@@ -651,7 +649,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: Some(Hotkey::TogglePresentation),
             action: MenuAction::TogglePresentation,
             group: MenuGroup::Root,
-            checked: false,
         },
         MenuBinding {
             id: "size-up",
@@ -659,7 +656,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: Some(Hotkey::ScaleUp),
             action: MenuAction::ScaleUp,
             group: MenuGroup::Root,
-            checked: false,
         },
         MenuBinding {
             id: "size-down",
@@ -667,7 +663,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: Some(Hotkey::ScaleDown),
             action: MenuAction::ScaleDown,
             group: MenuGroup::Root,
-            checked: false,
         },
         MenuBinding {
             id: "settings",
@@ -675,7 +670,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: None,
             action: MenuAction::OpenSettings,
             group: MenuGroup::Root,
-            checked: false,
         },
         MenuBinding {
             id: "quit",
@@ -683,7 +677,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: Some(Hotkey::Quit),
             action: MenuAction::Quit,
             group: MenuGroup::Root,
-            checked: false,
         },
         MenuBinding {
             id: "scale-75",
@@ -691,7 +684,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: None,
             action: MenuAction::SetScale(75),
             group: MenuGroup::HandSize,
-            checked: false,
         },
         MenuBinding {
             id: "scale-100",
@@ -699,7 +691,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: None,
             action: MenuAction::SetScale(100),
             group: MenuGroup::HandSize,
-            checked: true,
         },
         MenuBinding {
             id: "scale-135",
@@ -707,7 +698,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: None,
             action: MenuAction::SetScale(135),
             group: MenuGroup::HandSize,
-            checked: false,
         },
         MenuBinding {
             id: "scale-175",
@@ -715,7 +705,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: None,
             action: MenuAction::SetScale(175),
             group: MenuGroup::HandSize,
-            checked: false,
         },
         MenuBinding {
             id: "volume-0",
@@ -723,7 +712,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: None,
             action: MenuAction::SetVolume(0),
             group: MenuGroup::Volume,
-            checked: false,
         },
         MenuBinding {
             id: "volume-25",
@@ -731,7 +719,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: None,
             action: MenuAction::SetVolume(25),
             group: MenuGroup::Volume,
-            checked: false,
         },
         MenuBinding {
             id: "volume-50",
@@ -739,7 +726,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: None,
             action: MenuAction::SetVolume(50),
             group: MenuGroup::Volume,
-            checked: false,
         },
         MenuBinding {
             id: "volume-75",
@@ -747,7 +733,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: None,
             action: MenuAction::SetVolume(75),
             group: MenuGroup::Volume,
-            checked: false,
         },
         MenuBinding {
             id: "volume-100",
@@ -755,7 +740,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: None,
             action: MenuAction::SetVolume(100),
             group: MenuGroup::Volume,
-            checked: true,
         },
     ];
 
@@ -767,7 +751,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: None,
             action: MenuAction::SetHand(hand),
             group: MenuGroup::HandStyle,
-            checked: hand == HandStyle::CLASSIC,
         });
     }
 
@@ -779,7 +762,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: None,
             action: MenuAction::SetTapEffect(tap_effect),
             group: MenuGroup::TapEffect,
-            checked: tap_effect == TapEffect::default(),
         });
     }
 
@@ -791,10 +773,27 @@ fn menu_bindings() -> Vec<MenuBinding> {
             hotkey: None,
             action: MenuAction::SetSound(preset),
             group: MenuGroup::ClickSound,
-            checked: preset == SoundPreset::default(),
         });
     }
     bindings
+}
+
+/// Whether a menu row starts checked, given the Overlay State it is built from.
+/// Active and Presentation are Overlay State flags, not Settings fields.
+fn initially_checked(action: MenuAction, state: OverlayStateSnapshot) -> bool {
+    match action {
+        MenuAction::ToggleActive => state.active,
+        MenuAction::TogglePresentation => state.presentation,
+        MenuAction::SetScale(pct) => pct == state.scale_pct,
+        MenuAction::SetHand(style) => style == state.hand_style,
+        MenuAction::SetTapEffect(effect) => effect == state.tap_effect,
+        MenuAction::SetSound(preset) => preset == state.sound,
+        MenuAction::SetVolume(volume) => volume == state.volume,
+        MenuAction::ScaleUp
+        | MenuAction::ScaleDown
+        | MenuAction::OpenSettings
+        | MenuAction::Quit => false,
+    }
 }
 
 fn menu_binding(action: MenuAction) -> MenuBinding {
@@ -810,7 +809,7 @@ fn check_item(action: MenuAction) -> CheckMenuItem {
         MenuId::new(binding.id),
         binding.label(),
         true,
-        binding.checked,
+        initially_checked(action, OverlayStateSnapshot::default()),
         None,
     )
 }
@@ -3903,6 +3902,73 @@ mod tests {
                     && binding.label() == sound.label
             }));
         }
+    }
+
+    #[test]
+    fn menu_checks_follow_the_state_they_are_built_from() {
+        let custom = OverlayStateSnapshot {
+            presentation: true,
+            scale_pct: 135,
+            hand_style: HandStyle::GINGERBREAD,
+            tap_effect: TapEffect::WINTER,
+            sound: SoundPreset::from_id("bell").unwrap(),
+            volume: 25,
+            ..Default::default()
+        };
+        assert!(initially_checked(MenuAction::SetScale(135), custom));
+        assert!(!initially_checked(MenuAction::SetScale(100), custom));
+        assert!(initially_checked(
+            MenuAction::SetHand(HandStyle::GINGERBREAD),
+            custom
+        ));
+        assert!(!initially_checked(
+            MenuAction::SetHand(HandStyle::from_index(0)),
+            custom
+        ));
+        assert!(initially_checked(
+            MenuAction::SetTapEffect(TapEffect::WINTER),
+            custom
+        ));
+        assert!(!initially_checked(
+            MenuAction::SetTapEffect(TapEffect::COMIC),
+            custom
+        ));
+        assert!(initially_checked(
+            MenuAction::SetSound(SoundPreset::from_id("bell").unwrap()),
+            custom
+        ));
+        assert!(!initially_checked(
+            MenuAction::SetSound(SoundPreset::from_id("wood").unwrap()),
+            custom
+        ));
+        assert!(initially_checked(MenuAction::SetVolume(25), custom));
+        assert!(!initially_checked(MenuAction::SetVolume(100), custom));
+        assert!(initially_checked(MenuAction::ToggleActive, custom));
+        assert!(initially_checked(MenuAction::TogglePresentation, custom));
+        assert!(!initially_checked(MenuAction::ScaleUp, custom));
+        assert!(!initially_checked(MenuAction::OpenSettings, custom));
+        assert!(!initially_checked(MenuAction::Quit, custom));
+    }
+
+    #[test]
+    fn the_default_choices_are_the_checked_rows() {
+        let state = OverlayStateSnapshot::default();
+        let checked: Vec<&str> = menu_bindings()
+            .iter()
+            .filter(|binding| initially_checked(binding.action, state))
+            .map(|binding| binding.id)
+            .collect();
+        assert_eq!(
+            checked,
+            [
+                "active",
+                "scale-100",
+                "volume-100",
+                "hand-classic",
+                "effect-comic",
+                "sound-wood"
+            ]
+        );
     }
 
     #[test]
