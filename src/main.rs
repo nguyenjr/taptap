@@ -26,8 +26,8 @@ use settings::{
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
-use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Once, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tap_effect::{TapEffect, TAP_EFFECTS};
@@ -896,7 +896,6 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
         if animation.is_some()
             && ctx.state.suppresses_clicks()
             && PRESENTATION_HOTKEY_REGISTERED.load(Ordering::SeqCst)
-            && !click_allowed_in_presentation(hook_struct.pt.x, hook_struct.pt.y)
         {
             return LRESULT(1);
         }
@@ -1253,13 +1252,6 @@ impl Drop for StatusWindow {
 
 static HOTKEY_CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static PRESENTATION_HOTKEY_REGISTERED: AtomicBool = AtomicBool::new(true);
-static SETTINGS_DIALOG_HWND: AtomicIsize = AtomicIsize::new(0);
-static TRAY_RECT: Mutex<RECT> = Mutex::new(RECT {
-    left: 0,
-    top: 0,
-    right: 0,
-    bottom: 0,
-});
 static COMMON_CONTROLS: Once = Once::new();
 
 const ID_CLOSE: usize = 2001;
@@ -1276,32 +1268,6 @@ const ID_WARNING: usize = 2503;
 
 fn wide_text(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-fn click_allowed_in_presentation(x: i32, y: i32) -> bool {
-    if !cfg!(debug_assertions) {
-        return false;
-    }
-    let raw = SETTINGS_DIALOG_HWND.load(Ordering::SeqCst);
-    if raw != 0 {
-        let hwnd = HWND(raw as *mut _);
-        if hwnd != HWND::default() {
-            unsafe {
-                let mut rect = RECT::default();
-                if GetWindowRect(hwnd, &mut rect).is_ok()
-                    && x >= rect.left
-                    && x < rect.right
-                    && y >= rect.top
-                    && y < rect.bottom
-                {
-                    return true;
-                }
-            }
-        }
-    }
-
-    let tray = TRAY_RECT.lock().unwrap_or_else(|error| error.into_inner());
-    x >= tray.left && x < tray.right && y >= tray.top && y < tray.bottom
 }
 
 enum SettingsMessage {
@@ -2117,7 +2083,6 @@ impl SettingsDialog {
     }
 
     fn show(&mut self) {
-        SETTINGS_DIALOG_HWND.store(self.hwnd.0 as isize, Ordering::SeqCst);
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOW);
             let _ = SetForegroundWindow(self.hwnd);
@@ -2126,7 +2091,6 @@ impl SettingsDialog {
     }
 
     fn close(&self) {
-        SETTINGS_DIALOG_HWND.store(0, Ordering::SeqCst);
         HOTKEY_CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -2136,7 +2100,6 @@ impl SettingsDialog {
 
 impl Drop for SettingsDialog {
     fn drop(&mut self) {
-        SETTINGS_DIALOG_HWND.store(0, Ordering::SeqCst);
         HOTKEY_CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
         unsafe {
             let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut SettingsThemeState;
@@ -2557,7 +2520,8 @@ impl TrayHotkeyItem {
 }
 
 struct TrayControls {
-    tray: tray_icon::TrayIcon,
+    /// Kept alive for the tray icon's lifetime; dropping it removes the icon.
+    _tray: tray_icon::TrayIcon,
     item_active: CheckMenuItem,
     item_pres: CheckMenuItem,
     hotkey_items: Vec<(Hotkey, TrayHotkeyItem)>,
@@ -2590,18 +2554,6 @@ impl TrayControls {
         for (hotkey, item) in &self.hotkey_items {
             item.set_text(hotkey_binding(*hotkey).display_menu_label(snapshot.hotkeys));
         }
-    }
-
-    fn tray_rect(&self) -> Option<RECT> {
-        let rect = self.tray.rect()?;
-        let left = rect.position.x as i32;
-        let top = rect.position.y as i32;
-        Some(RECT {
-            left,
-            top,
-            right: left + rect.size.width as i32,
-            bottom: top + rect.size.height as i32,
-        })
     }
 }
 
@@ -2733,7 +2685,7 @@ fn create_tray_icon() -> TrayControls {
         .unwrap();
 
     TrayControls {
-        tray,
+        _tray: tray,
         item_active,
         item_pres,
         hotkey_items,
@@ -2985,9 +2937,6 @@ impl Win32Platform {
     }
 
     fn collect_pending(&mut self) {
-        if let Some(rect) = self.controls.tray_rect() {
-            *TRAY_RECT.lock().unwrap_or_else(|error| error.into_inner()) = rect;
-        }
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if let Some(action) = menu_action(&event) {
                 self.pending.push_back(Event::Menu(action));
