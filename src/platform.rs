@@ -79,8 +79,14 @@ pub enum Effect {
     HideSystemCursors,
     RestoreSystemCursors,
     StateChanged,
+    /// The Overlay State changed while a control previews a value (e.g. a
+    /// slider drag): wake the render thread only, with no tray or dialog resync.
+    PreviewChanged,
     PostQuit,
-    Notify { kind: NotifyKind, text: String },
+    Notify {
+        kind: NotifyKind,
+        text: String,
+    },
     LoadSettings,
     SaveSettings(Settings),
     PreviewClickSound(SoundPreset),

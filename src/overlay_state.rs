@@ -56,6 +56,9 @@ pub enum Command {
 pub struct OverlayState {
     snapshot: Mutex<OverlayStateSnapshot>,
     seen_failures: Mutex<HashSet<String>>,
+    /// The Settings believed to be on disk, so an identical commit is not
+    /// written twice. `None` means unknown: the next commit must save.
+    persist_baseline: Mutex<Option<Settings>>,
     /// Lock-free mirror of `snapshot.active` for the mouse hook, which runs for
     /// every mouse event system-wide and must not take the mutex on plain moves.
     active: AtomicBool,
@@ -76,6 +79,7 @@ impl OverlayState {
             active: AtomicBool::new(snapshot.active),
             snapshot: Mutex::new(snapshot),
             seen_failures: Mutex::new(HashSet::new()),
+            persist_baseline: Mutex::new(None),
             generation: AtomicU64::new(0),
         }
     }
@@ -95,6 +99,39 @@ impl OverlayState {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         seen.insert(text.to_owned())
+    }
+
+    /// Record `settings` as the values on disk (after a load or a successful
+    /// save), so committing the same values again emits nothing.
+    pub fn note_persisted(&self, settings: Settings) {
+        *self
+            .persist_baseline
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(settings);
+    }
+
+    /// Forget what is on disk after a failed save, so the next commit retries.
+    pub fn invalidate_persisted(&self) {
+        *self
+            .persist_baseline
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+    }
+
+    /// Claim the duty to persist `settings`: returns them only if they differ
+    /// from what is believed to be on disk, and records them as the new
+    /// baseline. A caller whose save then fails must call
+    /// [`Self::invalidate_persisted`].
+    pub fn take_unsaved(&self, settings: Settings) -> Option<Settings> {
+        let mut baseline = self
+            .persist_baseline
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if *baseline == Some(settings) {
+            return None;
+        }
+        *baseline = Some(settings);
+        Some(settings)
     }
 
     pub fn snapshot(&self) -> OverlayStateSnapshot {

@@ -2184,6 +2184,14 @@ impl SettingsDialog {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
     }
+
+    /// Read the final control values and hide the dialog: the commit for both
+    /// the Close button and the window's close box.
+    fn commit_and_close(&mut self) -> Event {
+        let event = self.read_controls();
+        self.close();
+        event
+    }
 }
 
 impl Drop for SettingsDialog {
@@ -2932,9 +2940,7 @@ impl Win32Platform {
             let notification = (msg.wParam.0 >> 16) & 0xFFFF;
             match settings_intent(id, notification) {
                 SettingsIntent::Close => {
-                    let event = dialog.read_controls();
-                    dialog.close();
-                    return SettingsMessage::Event(event);
+                    return SettingsMessage::Event(dialog.commit_and_close());
                 }
                 SettingsIntent::RestoreDefaults => {
                     return SettingsMessage::Event(dialog.restore_defaults())
@@ -3003,9 +3009,7 @@ impl Win32Platform {
         }
 
         if msg.message == WM_CLOSE && msg.hwnd == dialog.hwnd {
-            let event = dialog.read_controls();
-            dialog.close();
-            return SettingsMessage::Event(event);
+            return SettingsMessage::Event(dialog.commit_and_close());
         }
 
         if msg.message == WM_KEYDOWN
@@ -3250,6 +3254,11 @@ impl Platform for Win32Platform {
                 }
             }
             Effect::RestoreSystemCursors => cursor::restore_system_cursors(),
+            Effect::PreviewChanged => {
+                // A control is previewing a value; the final commit emits
+                // StateChanged and syncs the tray and dialog.
+                self.hook_ctx.wake();
+            }
             Effect::StateChanged => {
                 // Overlay State changed; let the render thread re-read it.
                 self.hook_ctx.wake();
