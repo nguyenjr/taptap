@@ -179,36 +179,91 @@ pub fn format_hotkey_spec(spec: HotkeySpec) -> String {
     format!("{}{}", format_modifiers(spec.mods), key_name(spec.vk))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SoundPreset {
-    Wood,
-    Click,
-    Bell,
-    Pop,
-    JingleBell,
-}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SoundPreset(u8);
 
 impl SoundPreset {
-    pub fn as_u8(self) -> u8 {
-        match self {
-            Self::Wood => 0,
-            Self::Click => 1,
-            Self::Bell => 2,
-            Self::Pop => 3,
-            Self::JingleBell => 4,
+    pub const WOOD: Self = Self(0);
+    #[cfg(test)]
+    pub const CLICK: Self = Self(1);
+    #[cfg(test)]
+    pub const BELL: Self = Self(2);
+    #[cfg(test)]
+    pub const POP: Self = Self(3);
+    #[cfg(test)]
+    pub const JINGLE: Self = Self(4);
+
+    pub fn from_index(index: u8) -> Self {
+        if (index as usize) < SOUNDS.len() {
+            Self(index)
+        } else {
+            Self::default()
         }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        SOUNDS
+            .iter()
+            .position(|binding| binding.id == id)
+            .map(|index| Self(index as u8))
+    }
+
+    pub fn as_u8(self) -> u8 {
+        Self::from_index(self.0).0
+    }
+
+    pub fn as_index(self) -> usize {
+        self.as_u8() as usize
+    }
+
+    pub fn binding(self) -> &'static SoundBinding {
+        &SOUNDS[self.as_index()]
     }
 
     pub fn from_u8(value: u8) -> Self {
-        match value {
-            1 => Self::Click,
-            2 => Self::Bell,
-            3 => Self::Pop,
-            4 => Self::JingleBell,
-            _ => Self::Wood,
-        }
+        Self::from_index(value)
     }
 }
+
+pub struct SoundBinding {
+    pub id: &'static str,
+    pub menu_id: &'static str,
+    pub label: &'static str,
+    pub wav: fn() -> Vec<u8>,
+}
+
+pub const SOUNDS: &[SoundBinding] = &[
+    SoundBinding {
+        id: "wood",
+        menu_id: "sound-wood",
+        label: "Wood Knock",
+        wav: crate::audio::wood_wav,
+    },
+    SoundBinding {
+        id: "click",
+        menu_id: "sound-click",
+        label: "Click",
+        wav: crate::audio::click_wav,
+    },
+    SoundBinding {
+        id: "bell",
+        menu_id: "sound-bell",
+        label: "Bell",
+        wav: crate::audio::bell_wav,
+    },
+    SoundBinding {
+        id: "pop",
+        menu_id: "sound-pop",
+        label: "Pop",
+        wav: crate::audio::pop_wav,
+    },
+    SoundBinding {
+        id: "jingle",
+        menu_id: "sound-jingle",
+        label: "Jingle Bell",
+        wav: crate::audio::jingle_wav,
+    },
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -226,7 +281,7 @@ impl Default for Settings {
             scale_pct: 100,
             hand_style: HandStyle::default(),
             tap_effect: TapEffect::default(),
-            sound: SoundPreset::Wood,
+            sound: SoundPreset::WOOD,
             volume: 100,
             hotkeys: HotkeyMap::default(),
         }
@@ -270,25 +325,13 @@ fn format_tap_effect(settings: &Settings) -> String {
 }
 
 fn parse_sound(value: &str, settings: &mut Settings) {
-    settings.sound = match value.trim().to_ascii_lowercase().as_str() {
-        "click" => SoundPreset::Click,
-        "bell" => SoundPreset::Bell,
-        "pop" => SoundPreset::Pop,
-        "jingle" => SoundPreset::JingleBell,
-        "wood" => SoundPreset::Wood,
-        _ => return,
-    };
+    if let Some(preset) = SoundPreset::from_id(&value.trim().to_ascii_lowercase()) {
+        settings.sound = preset;
+    }
 }
 
 fn format_sound(settings: &Settings) -> String {
-    match settings.sound {
-        SoundPreset::Wood => "wood",
-        SoundPreset::Click => "click",
-        SoundPreset::Bell => "bell",
-        SoundPreset::Pop => "pop",
-        SoundPreset::JingleBell => "jingle",
-    }
-    .to_string()
+    settings.sound.binding().id.to_string()
 }
 
 fn parse_volume(value: &str, settings: &mut Settings) {
@@ -698,7 +741,7 @@ mod tests {
         let settings = Settings {
             scale_pct: 175,
             hand_style: HandStyle::GINGERBREAD,
-            sound: SoundPreset::Bell,
+            sound: SoundPreset::BELL,
             volume: 25,
             ..Default::default()
         };
@@ -719,7 +762,7 @@ mod tests {
         .unwrap();
         let settings = Settings {
             scale_pct: 135,
-            sound: SoundPreset::Pop,
+            sound: SoundPreset::POP,
             volume: 0,
             ..Default::default()
         };
@@ -777,7 +820,7 @@ mod tests {
         assert_eq!(
             Settings::load_from(&file).unwrap(),
             Settings {
-                sound: SoundPreset::Bell,
+                sound: SoundPreset::BELL,
                 volume: 100,
                 ..Default::default()
             }
@@ -786,8 +829,8 @@ mod tests {
         assert_eq!(Settings::load_from(&file).unwrap(), Settings::default());
         fs::write(&file, "sound=unknown\nvolume=abc\n").unwrap();
         assert_eq!(Settings::load_from(&file).unwrap(), Settings::default());
-        assert_eq!(SoundPreset::from_u8(3), SoundPreset::Pop);
-        assert_eq!(SoundPreset::Wood.as_u8(), 0);
+        assert_eq!(SoundPreset::from_u8(3), SoundPreset::POP);
+        assert_eq!(SoundPreset::WOOD.as_u8(), 0);
     }
 
     #[test]
@@ -803,7 +846,7 @@ mod tests {
         let settings = Settings::load_from(&file).unwrap();
         assert_eq!(settings.hand_style, HandStyle::GINGERBREAD);
         assert_eq!(settings.tap_effect, TapEffect::WINTER);
-        assert_eq!(settings.sound, SoundPreset::JingleBell);
+        assert_eq!(settings.sound, SoundPreset::JINGLE);
         settings.save_to(&file).unwrap();
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
@@ -816,7 +859,7 @@ mod tests {
         );
         fs::write(&file, "hand_style=unknown\ntap_effect=unknown\n").unwrap();
         assert_eq!(Settings::load_from(&file).unwrap(), Settings::default());
-        assert_eq!(SoundPreset::from_u8(4), SoundPreset::JingleBell);
+        assert_eq!(SoundPreset::from_u8(4), SoundPreset::JINGLE);
     }
 
     #[test]
