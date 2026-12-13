@@ -1297,6 +1297,36 @@ enum SettingsMessage {
     Event(Event),
 }
 
+/// A key event seen while a Global Hotkey capture is active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptureKey {
+    Down(u32),
+    Up(u32),
+}
+
+/// Folds one key event into the capture's held-modifier set.
+///
+/// Returns the new button label when the event was a modifier press or
+/// release, or `None` when the key is the capture's final key.
+fn fold_capture_modifier(mods: &mut Modifiers, key: CaptureKey) -> Option<String> {
+    let (vk, down) = match key {
+        CaptureKey::Down(vk) => (vk, true),
+        CaptureKey::Up(vk) => (vk, false),
+    };
+    let flag = modifier_flag_for_key(vk)?;
+    if down {
+        mods.insert(flag);
+    } else {
+        mods.remove(flag);
+    }
+    let prefix = format_modifiers(*mods);
+    Some(if prefix.is_empty() {
+        "Press a key…".to_string()
+    } else {
+        format!("{prefix}…")
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SettingsIntent {
     Close,
@@ -1801,16 +1831,9 @@ impl SettingsDialog {
         self.sync_controls();
     }
 
-    fn add_capture_modifier(&mut self, vk: u32) -> bool {
-        let Some(flag) = modifier_flag_for_key(vk) else {
+    fn track_capture_key(&mut self, key: CaptureKey) -> bool {
+        let Some(label) = fold_capture_modifier(&mut self.capture_mods, key) else {
             return false;
-        };
-        self.capture_mods.insert(flag);
-        let prefix = format_modifiers(self.capture_mods);
-        let label = if prefix.is_empty() {
-            "Press a key…".to_string()
-        } else {
-            format!("{prefix}…")
         };
         if let Some(hotkey) = self.capturing {
             if let Some((_, hwnd)) = self.hotkey_control(ID_HOTKEY_BASE + hotkey.index()) {
@@ -2983,13 +3006,24 @@ impl Win32Platform {
                     SettingsMessage::Handled
                 };
             }
-            if dialog.add_capture_modifier(vk) {
+            if dialog.track_capture_key(CaptureKey::Down(vk)) {
                 return SettingsMessage::Handled;
             }
             return match dialog.finish_capture(vk) {
                 Some(event) => SettingsMessage::Event(event),
                 None => SettingsMessage::Handled,
             };
+        }
+
+        if matches!(msg.message, WM_KEYUP | WM_SYSKEYUP)
+            && dialog.capturing.is_some()
+            && dialog
+                .hotkey_items
+                .iter()
+                .any(|(_, hwnd)| *hwnd == msg.hwnd)
+            && dialog.track_capture_key(CaptureKey::Up(msg.wParam.0 as u32))
+        {
+            return SettingsMessage::Handled;
         }
 
         SettingsMessage::Ignored
@@ -3574,6 +3608,41 @@ mod tests {
             settings_intent(9999, BN_CLICKED as usize),
             SettingsIntent::Ignore
         );
+    }
+
+    #[test]
+    fn capture_modifiers_follow_key_down_and_up() {
+        let mut mods = Modifiers::default();
+        assert_eq!(
+            fold_capture_modifier(&mut mods, CaptureKey::Down(0x11)),
+            Some("Ctrl+…".to_string())
+        );
+        assert_eq!(
+            fold_capture_modifier(&mut mods, CaptureKey::Down(0x10)),
+            Some("Ctrl+Shift+…".to_string())
+        );
+        // Auto-repeat of a held modifier changes nothing.
+        assert_eq!(
+            fold_capture_modifier(&mut mods, CaptureKey::Down(0x11)),
+            Some("Ctrl+Shift+…".to_string())
+        );
+        // Releasing a modifier drops it from the set and from the label.
+        assert_eq!(
+            fold_capture_modifier(&mut mods, CaptureKey::Up(0x10)),
+            Some("Ctrl+…".to_string())
+        );
+        assert_eq!(mods, Modifiers::from_bits(MOD_CONTROL));
+        assert_eq!(
+            fold_capture_modifier(&mut mods, CaptureKey::Up(0x11)),
+            Some("Press a key…".to_string())
+        );
+        assert!(mods.is_empty());
+        // A non-modifier key is the capture's final key, not a modifier change.
+        assert_eq!(
+            fold_capture_modifier(&mut mods, CaptureKey::Down(0x4B)),
+            None
+        );
+        assert_eq!(fold_capture_modifier(&mut mods, CaptureKey::Up(0x4B)), None);
     }
 
     #[test]
