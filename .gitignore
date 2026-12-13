@@ -1,4 +1,6 @@
 /target
 .scratch/
+brag-output/
+.archify/
 **/*.rs.bk
 .DS_Store
