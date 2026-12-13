@@ -84,7 +84,7 @@ fn menu_bindings() -> Vec<MenuBinding> {
         },
         MenuBinding {
             id: "settings",
-            label: Some("SettingsÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦"),
+            label: Some("Settings…"),
             hotkey: None,
             action: MenuAction::OpenSettings,
             group: MenuGroup::Root,
@@ -448,6 +448,7 @@ pub(crate) fn menu_action(event: &MenuEvent) -> Option<MenuAction> {
 mod tests {
     use super::*;
     use crate::platform::{Event, Platform};
+    use crate::settings::Settings;
     use crate::{
         init_preferred_app_mode, wnd_proc, OverlayState, Win32Platform, HINSTANCE, HWND, POINT,
     };
@@ -463,6 +464,14 @@ mod tests {
         PostThreadMessageW, RegisterClassExW, TranslateMessage, MSG, PM_REMOVE, WM_COMMAND,
         WM_QUIT, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
     };
+
+    #[test]
+    fn the_settings_row_is_labelled_with_an_ellipsis() {
+        assert_eq!(
+            menu_binding(MenuAction::OpenSettings).label(),
+            "Settings\u{2026}"
+        );
+    }
 
     #[test]
     fn every_hand_style_has_a_menu_binding() {
@@ -560,17 +569,38 @@ mod tests {
             .filter(|binding| initially_checked(binding.action, state))
             .map(|binding| binding.id)
             .collect();
-        assert_eq!(
-            checked,
-            [
-                "active",
-                "scale-100",
-                "volume-100",
-                "hand-classic",
-                "effect-comic",
-                "sound-wood"
-            ]
-        );
+        // Derived from the defaults themselves, so changing one cannot drift
+        // away from this expectation.
+        let defaults = Settings::default();
+        let expected = vec![
+            "active",
+            menu_bindings()
+                .iter()
+                .find(|binding| binding.action == MenuAction::SetScale(defaults.scale_pct))
+                .map(|binding| binding.id)
+                .expect("the default Hand Size has a menu row"),
+            menu_bindings()
+                .iter()
+                .find(|binding| binding.action == MenuAction::SetVolume(defaults.volume))
+                .map(|binding| binding.id)
+                .expect("the default Volume has a menu row"),
+            menu_bindings()
+                .iter()
+                .find(|binding| binding.action == MenuAction::SetHand(defaults.hand_style))
+                .map(|binding| binding.id)
+                .expect("the default Hand Style has a menu row"),
+            menu_bindings()
+                .iter()
+                .find(|binding| binding.action == MenuAction::SetTapEffect(defaults.tap_effect))
+                .map(|binding| binding.id)
+                .expect("the default Tap Effect has a menu row"),
+            menu_bindings()
+                .iter()
+                .find(|binding| binding.action == MenuAction::SetSound(defaults.sound))
+                .map(|binding| binding.id)
+                .expect("the default Click Sound has a menu row"),
+        ];
+        assert_eq!(checked, expected);
     }
 
     #[test]

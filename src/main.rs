@@ -4,7 +4,9 @@ mod app;
 mod audio;
 mod cursor;
 mod error_log;
+mod fs_util;
 mod hand_art;
+mod main_support;
 mod overlay_state;
 mod physics_render;
 mod platform;
@@ -14,12 +16,13 @@ mod settings_dialog;
 mod spring;
 mod status_window;
 mod tap_effect;
+#[cfg(test)]
+mod test_support;
 mod theme;
 mod tray;
 
 use app::App;
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use hand_art::HandStyle;
 use muda::MenuEvent;
 use overlay_state::OverlayState;
 use physics_render::CANVAS_SIZE;
@@ -27,7 +30,7 @@ use platform::{
     Effect, Event, Hotkey, HotkeyBinding, NotifyKind, Platform, HOTKEYS_REGISTRY, HOTKEY_IDS,
 };
 use render_loop::{spawn_render_thread, WM_APP_PAUSE_INPUT, WM_APP_RESUME_INPUT};
-use settings::{format_hotkey_spec, HotkeyMap, Settings, SoundPreset, CLICK_SOUNDS};
+use settings::{format_hotkey_spec, HotkeyMap, Settings, SoundPreset};
 use settings_dialog::{
     resize_combo_dropdown, settings_intent, settings_wnd_proc, slider_previews, CaptureKey,
     SettingsDialog, SettingsIntent, SettingsMessage, ID_CLOSE, ID_EFFECT_COMBO,
@@ -38,12 +41,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Once, OnceLock};
 use std::thread::JoinHandle;
-use tap_effect::{TapEffect, TAP_EFFECTS};
-use theme::{
-    active_palette, allow_dark_mode, init_preferred_app_mode, notify_user, resolve_theme_mode,
-    rgb_to_colorref, set_title_bar_theme, set_window_theme, ThemeMode, ThemePalette,
-};
-use tray::{create_tray_icon, hotkey_binding, hotkey_from_wparam, menu_action, TrayControls};
+use theme::{init_preferred_app_mode, notify_user, resolve_theme_mode};
+use tray::{create_tray_icon, hotkey_from_wparam, menu_action, TrayControls};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
@@ -196,12 +195,6 @@ static HOTKEY_CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static PRESENTATION_HOTKEY_REGISTERED: AtomicBool = AtomicBool::new(true);
 static COMMON_CONTROLS: Once = Once::new();
 
-/// A `WM_DPICHANGED` re-posted to the UI thread, where the dialog lives.
-struct DpiMessage {
-    dpi: f32,
-    suggested: RECT,
-}
-
 impl HookContext {
     fn new(state: Arc<OverlayState>, input_tx: Sender<InputEvent>, initial_cursor: POINT) -> Self {
         Self {
@@ -245,12 +238,7 @@ impl HotkeyBinding {
 }
 
 fn fill_hotkey_template(template: &str, map: HotkeyMap, hotkey: Hotkey) -> String {
-    template.replacen("{}", &format_hotkey_spec(map.spec(hotkey)), 1)
-}
-
-fn conflict_warning_text(map: HotkeyMap, other: Hotkey) -> String {
-    let label = hotkey_binding(other).display_label(map);
-    format!("Already assigned to {label}. Choose another combination.")
+    main_support::fill_hotkey_template(template, map, hotkey)
 }
 
 fn cursor_hiding_enabled() -> bool {
@@ -285,10 +273,20 @@ fn format_timestamp(
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
 }
 
+/// The suggested window rectangle a `WM_DPICHANGED` carries in `lparam`, or
+/// `None` when there is none. Only the genuine OS message has one: a
+/// re-posted copy carries `lparam == 0` and must not be dereferenced.
+fn dpi_suggested_rect(lparam: LPARAM) -> Option<RECT> {
+    if lparam.0 == 0 {
+        return None;
+    }
+    Some(unsafe { *(lparam.0 as *const RECT) })
+}
+
 /// Keep a record of a failure that the message box only summarizes.
 fn log_failure(text: &str, detail: &str) {
     let entry = error_log::format_entry(&log_timestamp(), text, Some(detail));
-    if let Err(error) = error_log::append(&error_log::path(), &entry, error_log::MAX_LOG_BYTES) {
+    if let Err(error) = error_log::ErrorLog::default_path().append(&entry) {
         if cfg!(debug_assertions) {
             eprintln!("TapTap: could not write the error log: {error}");
         }
@@ -345,7 +343,7 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
 }
 
 fn wide_text(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
+    main_support::wide_text(text)
 }
 
 fn register_hotkeys(map: HotkeyMap) -> Vec<String> {
@@ -538,31 +536,6 @@ impl Win32Platform {
             return SettingsMessage::Event(dialog.commit_and_close());
         }
 
-        if msg.message == WM_DPICHANGED && msg.hwnd == dialog.hwnd {
-            // wparam: new DPI in both words; lparam: the suggested window rect.
-            let suggested = unsafe { *(msg.lParam.0 as *const RECT) };
-            let dpi_message = Box::new(DpiMessage {
-                dpi: settings_dialog::dpi_from_wparam(msg.wParam),
-                suggested,
-            });
-            let pointer = Box::into_raw(dpi_message);
-            unsafe {
-                let _ = PostMessageW(
-                    msg.hwnd,
-                    WM_APP + WM_DPICHANGED,
-                    WPARAM(pointer as usize),
-                    LPARAM(0),
-                );
-            }
-            return SettingsMessage::Handled;
-        }
-
-        if msg.message == WM_APP + WM_DPICHANGED && msg.hwnd == dialog.hwnd {
-            let dpi_message = unsafe { Box::from_raw(msg.wParam.0 as *mut DpiMessage) };
-            dialog.relayout(dpi_message.dpi, dpi_message.suggested);
-            return SettingsMessage::Handled;
-        }
-
         if msg.message == WM_KEYDOWN
             && (msg.hwnd == dialog.size_label || msg.hwnd == dialog.volume_label)
         {
@@ -579,13 +552,7 @@ impl Win32Platform {
             }
         }
 
-        if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN)
-            && dialog.capturing.is_some()
-            && dialog
-                .hotkey_items
-                .iter()
-                .any(|(_, hwnd)| *hwnd == msg.hwnd)
-        {
+        if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) && dialog.is_capture_target(msg.hwnd) {
             let vk = msg.wParam.0 as u32;
             if vk == VK_ESCAPE.0 as u32 || vk == VK_TAB.0 as u32 {
                 let is_tab = vk == VK_TAB.0 as u32;
@@ -606,11 +573,7 @@ impl Win32Platform {
         }
 
         if matches!(msg.message, WM_KEYUP | WM_SYSKEYUP)
-            && dialog.capturing.is_some()
-            && dialog
-                .hotkey_items
-                .iter()
-                .any(|(_, hwnd)| *hwnd == msg.hwnd)
+            && dialog.is_capture_target(msg.hwnd)
             && dialog.track_capture_key(CaptureKey::Up(msg.wParam.0 as u32))
         {
             return SettingsMessage::Handled;
@@ -705,6 +668,32 @@ impl Platform for Win32Platform {
             if self.msg.message == WM_APP_RESUME_INPUT {
                 self.set_input_paused(false);
                 continue;
+            }
+
+            // A DPI change (WM_DPICHANGED) on one of our windows. Windows sends
+            // the new DPI in wparam and, for the Settings dialog, a suggested
+            // window rect in lparam. Handle the genuine message here, in the UI
+            // loop: the dialog re-lays out directly and the status pill
+            // re-places. Only the OS message carries the rect; a re-posted copy
+            // does not, so it is unpacked through `dpi_suggested_rect`.
+            if self.msg.message == WM_DPICHANGED {
+                let hwnd = self.msg.hwnd;
+                let dpi = settings_dialog::dpi_from_wparam(self.msg.wParam);
+                let suggested = dpi_suggested_rect(self.msg.lParam);
+                if let (Some(dialog), Some(suggested)) = (self.settings_dialog.as_mut(), suggested)
+                {
+                    if hwnd == dialog.hwnd {
+                        dialog.relayout(dpi, suggested);
+                        self.apply_theme();
+                        continue;
+                    }
+                }
+                if let Some(status) = &mut self.status {
+                    if hwnd == status.hwnd() {
+                        status.dpi_changed();
+                        continue;
+                    }
+                }
             }
 
             if self.msg.message == WM_HOTKEY && !HOTKEY_CAPTURE_ACTIVE.load(Ordering::SeqCst) {
@@ -1044,12 +1033,47 @@ mod tests {
     use crate::settings::{hotkey_fields, HotkeySpec, MOD_ALT, MOD_CONTROL};
 
     #[test]
+    fn a_more_elevated_foreground_pauses_the_overlay() {
+        assert!(pause_input(true, false));
+        assert!(!pause_input(true, true), "we are elevated too");
+        assert!(!pause_input(false, false));
+        assert!(!pause_input(false, true));
+    }
+
+    #[test]
+    fn the_system_idle_process_counts_as_not_elevated() {
+        assert_eq!(process_is_elevated(0), Some(false));
+    }
+
+    #[test]
+    fn duplicate_launch_message_names_the_running_instance() {
+        assert!(duplicate_launch_message().contains("already running"));
+    }
+
+    #[test]
     fn error_log_timestamps_are_fixed_width() {
         assert_eq!(
             format_timestamp(2026, 12, 13, 10, 4, 5),
             "2026-12-13 10:04:05"
         );
         assert_eq!(format_timestamp(1, 1, 1, 0, 0, 0), "0001-01-01 00:00:00");
+    }
+
+    #[test]
+    fn a_dpi_message_without_a_suggested_rect_is_not_dereferenced() {
+        // The genuine OS message carries a RECT pointer...
+        let suggested = RECT {
+            left: 10,
+            top: 20,
+            right: 610,
+            bottom: 640,
+        };
+        assert_eq!(
+            dpi_suggested_rect(LPARAM(&suggested as *const RECT as isize)),
+            Some(suggested)
+        );
+        // ...while a re-posted copy carries none and must be rejected, not read.
+        assert_eq!(dpi_suggested_rect(LPARAM(0)), None);
     }
 
     #[test]
@@ -1109,36 +1133,5 @@ mod tests {
                 binding.hotkey
             );
         }
-    }
-
-    #[test]
-    fn duplicate_launch_message_names_the_running_instance() {
-        assert!(duplicate_launch_message().contains("already running"));
-    }
-
-    #[test]
-    fn conflict_warning_uses_the_derived_hotkey_label() {
-        let map = HotkeyMap::default();
-        let text = conflict_warning_text(map, Hotkey::ToggleActive);
-        let label = hotkey_binding(Hotkey::ToggleActive).display_label(map);
-        assert_eq!(
-            text,
-            format!("Already assigned to {label}. Choose another combination.")
-        );
-        assert!(!text.contains("{}"));
-        assert!(text.contains(&format_hotkey_spec(map.spec(Hotkey::ToggleActive))));
-    }
-
-    #[test]
-    fn a_more_elevated_foreground_pauses_the_overlay() {
-        assert!(pause_input(true, false));
-        assert!(!pause_input(true, true), "we are elevated too");
-        assert!(!pause_input(false, false));
-        assert!(!pause_input(false, true));
-    }
-
-    #[test]
-    fn the_system_idle_process_counts_as_not_elevated() {
-        assert_eq!(process_is_elevated(0), Some(false));
     }
 }
