@@ -2,5 +2,6 @@
 .scratch/
 brag-output/
 .archify/
+scripts/gh-credential-nguyenjr.ps1
 **/*.rs.bk
 .DS_Store
