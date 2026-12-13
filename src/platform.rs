@@ -75,29 +75,25 @@ impl Hotkey {
     }
 }
 
-const fn project_hotkeys() -> [Hotkey; HOTKEYS_REGISTRY.len()] {
-    let mut hotkeys = [Hotkey::ToggleActive; HOTKEYS_REGISTRY.len()];
-    let mut index = 0;
-    while index < HOTKEYS_REGISTRY.len() {
-        hotkeys[index] = HOTKEYS_REGISTRY[index].hotkey;
-        index += 1;
-    }
-    hotkeys
+/// Projects one field of every registry row into a fixed-size array, so the
+/// array length always matches the registry.
+macro_rules! project_hotkey_field {
+    ($name:ident: $type:ty = $field:ident) => {
+        pub const $name: [$type; HOTKEYS_REGISTRY.len()] = {
+            let mut values: [$type; HOTKEYS_REGISTRY.len()] =
+                [HOTKEYS_REGISTRY[0].$field; HOTKEYS_REGISTRY.len()];
+            let mut index = 0;
+            while index < HOTKEYS_REGISTRY.len() {
+                values[index] = HOTKEYS_REGISTRY[index].$field;
+                index += 1;
+            }
+            values
+        };
+    };
 }
 
-pub const HOTKEYS: [Hotkey; HOTKEYS_REGISTRY.len()] = project_hotkeys();
-
-const fn project_hotkey_ids() -> [i32; HOTKEYS_REGISTRY.len()] {
-    let mut ids = [0; HOTKEYS_REGISTRY.len()];
-    let mut index = 0;
-    while index < HOTKEYS_REGISTRY.len() {
-        ids[index] = HOTKEYS_REGISTRY[index].id;
-        index += 1;
-    }
-    ids
-}
-
-pub const HOTKEY_IDS: [i32; HOTKEYS_REGISTRY.len()] = project_hotkey_ids();
+project_hotkey_field!(HOTKEYS: Hotkey = hotkey);
+project_hotkey_field!(HOTKEY_IDS: i32 = id);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {

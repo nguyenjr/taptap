@@ -1,4 +1,4 @@
-use crate::settings::{SoundPreset, SOUNDS};
+use crate::settings::{SoundPreset, CLICK_SOUNDS};
 use rand::Rng;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 use std::io::Cursor;
@@ -11,7 +11,7 @@ pub struct AudioEngine {
 
 impl AudioEngine {
     pub fn new() -> Self {
-        let wav_data: Vec<Vec<u8>> = SOUNDS.iter().map(|binding| (binding.wav)()).collect();
+        let wav_data = build_wav_data();
 
         match OutputStream::try_default() {
             Ok((stream, handle)) => Self {
@@ -52,6 +52,10 @@ impl AudioEngine {
             }
         }
     }
+}
+
+fn build_wav_data() -> Vec<Vec<u8>> {
+    CLICK_SOUNDS.iter().map(|binding| (binding.wav)()).collect()
 }
 
 struct SoundParams {
@@ -224,30 +228,30 @@ pub(crate) fn jingle_wav() -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{generate_jingle_bell_pcm, AudioEngine};
-    use crate::settings::{SoundPreset, SOUNDS};
+    use super::{build_wav_data, generate_jingle_bell_pcm, AudioEngine};
+    use crate::settings::{SoundPreset, CLICK_SOUNDS};
 
     #[test]
     fn every_sound_round_trips_id_and_index() {
-        let ids: Vec<&str> = SOUNDS.iter().map(|binding| binding.id).collect();
+        let ids: Vec<&str> = CLICK_SOUNDS.iter().map(|binding| binding.id).collect();
         assert_eq!(ids, vec!["wood", "click", "bell", "pop", "jingle"]);
-        for (index, binding) in SOUNDS.iter().enumerate() {
-            let preset = SoundPreset::from_index(index as u8);
+        for (index, binding) in CLICK_SOUNDS.iter().enumerate() {
+            let preset = SoundPreset::from_index(index).unwrap();
             assert_eq!(preset.as_index(), index, "{}", binding.id);
             assert_eq!(preset.binding().id, binding.id);
             assert_eq!(SoundPreset::from_id(binding.id), Some(preset));
         }
         assert_eq!(SoundPreset::from_id("unknown"), None);
-        assert_eq!(SoundPreset::from_index(9), SoundPreset::default());
+        assert_eq!(SoundPreset::from_index(9), None);
     }
 
     #[test]
-    fn the_audio_engine_holds_one_buffer_per_sound() {
-        let engine = AudioEngine::new();
-        assert_eq!(engine.wav_data.len(), SOUNDS.len());
-        for (index, binding) in SOUNDS.iter().enumerate() {
-            let wav = engine.wav(SoundPreset::from_index(index as u8));
-            assert_eq!(wav, (binding.wav)());
+    fn one_wav_buffer_per_sound() {
+        let wav_data = build_wav_data();
+        assert_eq!(wav_data.len(), CLICK_SOUNDS.len());
+        for (index, binding) in CLICK_SOUNDS.iter().enumerate() {
+            let wav = &wav_data[index];
+            assert_eq!(wav, &(binding.wav)(), "{}", binding.id);
             assert!(wav.starts_with(b"RIFF"), "{} is not a WAV", binding.id);
         }
     }
@@ -266,7 +270,7 @@ mod tests {
     #[ignore = "opens OS audio output stream"]
     fn play_poke_accepts_every_preset() {
         let engine = AudioEngine::new();
-        for preset in SOUNDS
+        for preset in CLICK_SOUNDS
             .iter()
             .map(|binding| SoundPreset::from_id(binding.id).unwrap())
         {

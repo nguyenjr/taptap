@@ -25,7 +25,7 @@ use platform::{
 use resvg::usvg::{Options, Tree};
 use settings::{
     format_hotkey_spec, format_modifiers, modifier_flag_for_key, HotkeyMap, HotkeySpec, Modifiers,
-    Settings, SoundPreset, MODIFIER_KEYS, SOUNDS,
+    Settings, SoundPreset, CLICK_SOUNDS, MODIFIER_KEYS,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -366,8 +366,6 @@ fn conflict_warning_text(map: HotkeyMap, other: Hotkey) -> String {
     format!("Already assigned to {label}. Choose another combination.")
 }
 
-const HOTKEY_BINDINGS: &[HotkeyBinding] = HOTKEYS_REGISTRY;
-
 fn cursor_hiding_enabled() -> bool {
     !cfg!(debug_assertions) || std::env::var_os("TAPTAP_NO_HIDE_CURSOR").is_none()
 }
@@ -598,7 +596,7 @@ fn status_text(hotkeys: HotkeyMap) -> String {
 }
 
 fn hotkey_binding(hotkey: Hotkey) -> &'static HotkeyBinding {
-    HOTKEY_BINDINGS
+    HOTKEYS_REGISTRY
         .iter()
         .find(|binding| binding.hotkey == hotkey)
         .expect("every hotkey has a binding")
@@ -785,8 +783,8 @@ fn menu_bindings() -> Vec<MenuBinding> {
         });
     }
 
-    for (index, sound) in SOUNDS.iter().enumerate() {
-        let preset = SoundPreset::from_index(index as u8);
+    for (index, sound) in CLICK_SOUNDS.iter().enumerate() {
+        let preset = SoundPreset::from_index(index).expect("menu row comes from the registry");
         bindings.push(MenuBinding {
             id: sound.menu_id,
             label: None,
@@ -1314,7 +1312,7 @@ enum SettingsIntent {
 
 fn hotkey_index(id: usize) -> Option<usize> {
     id.checked_sub(ID_HOTKEY_BASE)
-        .filter(|index| *index < HOTKEY_BINDINGS.len())
+        .filter(|index| *index < HOTKEYS_REGISTRY.len())
 }
 
 /// True while a trackbar thumb moves: these notifications only preview.
@@ -1631,7 +1629,7 @@ impl SettingsDialog {
                 24,
                 ID_SOUND_COMBO,
             );
-            for sound in SOUNDS {
+            for sound in CLICK_SOUNDS {
                 let label = wide_text(sound.label);
                 SendMessageW(
                     sound_combo,
@@ -1682,7 +1680,7 @@ impl SettingsDialog {
                 0,
             );
             let mut hotkey_items = Vec::new();
-            for (index, binding) in HOTKEY_BINDINGS.iter().enumerate() {
+            for (index, binding) in HOTKEYS_REGISTRY.iter().enumerate() {
                 child(
                     w!("Static"),
                     binding.plain_label(),
@@ -1779,7 +1777,7 @@ impl SettingsDialog {
     fn hotkey_control(&self, id: usize) -> Option<(Hotkey, HWND)> {
         let index = hotkey_index(id)?;
         Some((
-            HOTKEY_BINDINGS.get(index)?.hotkey,
+            HOTKEYS_REGISTRY.get(index)?.hotkey,
             self.hotkey_items.get(index)?.1,
         ))
     }
@@ -2001,7 +1999,9 @@ impl SettingsDialog {
             }
             let index = SendMessageW(self.sound_combo, CB_GETCURSEL, WPARAM(0), LPARAM(0));
             if index.0 >= 0 {
-                self.draft.sound = SoundPreset::from_u8(index.0 as u8);
+                // The combo lists CLICK_SOUNDS in order; a stale selection falls
+                // back to the default sound rather than panicking.
+                self.draft.sound = SoundPreset::from_index(index.0 as usize).unwrap_or_default();
             }
             let index = SendMessageW(self.effect_combo, CB_GETCURSEL, WPARAM(0), LPARAM(0));
             if index.0 >= 0 {
@@ -2772,7 +2772,7 @@ fn menu_action(event: &MenuEvent) -> Option<MenuAction> {
 fn register_hotkeys(map: HotkeyMap) -> Vec<String> {
     let mut failures = Vec::new();
     unsafe {
-        for binding in HOTKEY_BINDINGS {
+        for binding in HOTKEYS_REGISTRY {
             let id = HOTKEY_IDS[binding.hotkey.index()];
             let _ = UnregisterHotKey(None, id);
             let spec = map.spec(binding.hotkey);
@@ -3568,7 +3568,7 @@ mod tests {
             SettingsIntent::CancelCapture
         );
         assert_eq!(
-            settings_intent(ID_HOTKEY_BASE + HOTKEY_BINDINGS.len(), BN_CLICKED as usize),
+            settings_intent(ID_HOTKEY_BASE + HOTKEYS_REGISTRY.len(), BN_CLICKED as usize),
             SettingsIntent::Ignore
         );
         assert_eq!(
@@ -3580,11 +3580,11 @@ mod tests {
     #[test]
     fn hotkey_tables_stay_parallel() {
         let defaults = HotkeyMap::default();
-        assert_eq!(HOTKEYS.len(), HOTKEY_BINDINGS.len());
+        assert_eq!(HOTKEYS.len(), HOTKEYS_REGISTRY.len());
         assert_eq!(HOTKEYS.len(), HOTKEY_IDS.len());
         assert_eq!(HOTKEYS.len(), defaults.specs.len());
 
-        for (index, binding) in HOTKEY_BINDINGS.iter().enumerate() {
+        for (index, binding) in HOTKEYS_REGISTRY.iter().enumerate() {
             assert_eq!(binding.hotkey, HOTKEYS[index]);
             assert_eq!(HOTKEY_IDS[index], index as i32 + 1);
             assert_eq!(binding.label.matches("{}").count(), 1);
@@ -3894,8 +3894,8 @@ mod tests {
     #[test]
     fn every_sound_has_a_menu_binding() {
         let bindings = menu_bindings();
-        for (index, sound) in SOUNDS.iter().enumerate() {
-            let action = MenuAction::SetSound(SoundPreset::from_index(index as u8));
+        for (index, sound) in CLICK_SOUNDS.iter().enumerate() {
+            let action = MenuAction::SetSound(SoundPreset::from_index(index).unwrap());
             assert!(bindings.iter().any(|binding| {
                 binding.group == MenuGroup::ClickSound
                     && binding.action == action

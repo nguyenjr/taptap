@@ -12,7 +12,7 @@ Read during review. These are judgement calls; mechanical rules belong in `cargo
 ## Language
 
 - Name domain concepts with the exact terms in `GLOSSARY.md`, in code and in user-visible text.
-- Derive displayed shortcut text from `HOTKEY_BINDINGS`; never repeat a hotkey label in a string literal.
+- Derive displayed shortcut text from `HOTKEYS_REGISTRY`; never repeat a hotkey label in a string literal.
 
 ## Tests
 
