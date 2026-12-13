@@ -75,6 +75,8 @@ Right-click the tray icon to:
 
 While the overlay is Active, Presentation Mode deliberately suppresses mouse clicks across the desktop, so the tray cannot be used while it is on — use the hotkeys to leave that state or quit. Toggling the overlay Inactive ends click suppression. If the Global Hotkey for Presentation Mode could not be registered, Presentation Mode turns itself off so the mouse stays usable.
 
+Some windows run elevated (Task Manager, an administrator console). Windows does not deliver mouse input aimed at them to TapTap's hook, so while one of them is in front TapTap pauses: it gives your pointer back and hides the overlay until that window is no longer in front. Global hotkeys keep working during the pause.
+
 ---
 
 ## Settings
