@@ -24,6 +24,7 @@ Cached facts about the UI dependencies. Verify against the pinned versions only 
 
 - `IsDialogMessageW` consumes the mouse messages native child ComboBoxes need to open their drop-downs. In the Settings window, handle Tab and Enter explicitly instead of passing every message through it.
 - Route `WM_KEYDOWN` to the active Global Hotkey capture control before generic Tab/Enter focus movement; otherwise Tab moves focus while capture stays active and suppresses every Global Hotkey until another key cancels it.
+- `WM_KEYDOWN` alone never reports a modifier being let go, so route `WM_KEYUP`/`WM_SYSKEYUP` to the capture too and drop released modifiers from the tracked set; otherwise Ctrl released before K still yields Ctrl+K.
 
 ## Theme
 

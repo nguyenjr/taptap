@@ -55,6 +55,10 @@ impl Modifiers {
         self.0 |= other.0 & 0x0F;
     }
 
+    pub fn remove(&mut self, other: Modifiers) {
+        self.0 &= !(other.0 & 0x0F);
+    }
+
     pub const fn contains(self, flag: u32) -> bool {
         self.0 & flag != 0
     }
@@ -291,7 +295,7 @@ fn format_scale_pct(settings: &Settings) -> String {
 }
 
 fn parse_hand_style(value: &str, settings: &mut Settings) {
-    if let Some(style) = HandStyle::from_id(value.trim()) {
+    if let Some(style) = HandStyle::from_id(&value.trim().to_ascii_lowercase()) {
         settings.hand_style = style;
     }
 }
@@ -504,6 +508,7 @@ impl Settings {
     }
 
     pub(crate) fn parse(text: &str) -> Self {
+        let text = text.trim_start_matches('\u{feff}');
         let mut settings = Self::default();
         let mut hotkey_requests = Vec::new();
         for line in text.lines() {
@@ -795,6 +800,15 @@ mod tests {
     }
 
     #[test]
+    fn a_leading_utf8_bom_does_not_hide_the_first_setting() {
+        let dir = TempDir::new();
+        let file = dir.file();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "\u{feff}scale_pct=135\n").unwrap();
+        assert_eq!(Settings::load_from(&file).unwrap().scale_pct, 135);
+    }
+
+    #[test]
     fn sound_and_volume_round_trip_and_clamp() {
         let dir = TempDir::new();
         let file = dir.file();
@@ -839,6 +853,11 @@ mod tests {
         assert_eq!(
             Settings::load_from(&file).unwrap().tap_effect,
             TapEffect::WINTER
+        );
+        fs::write(&file, "hand_style=Gingerbread\n").unwrap();
+        assert_eq!(
+            Settings::load_from(&file).unwrap().hand_style,
+            HandStyle::GINGERBREAD
         );
         fs::write(&file, "hand_style=unknown\ntap_effect=unknown\n").unwrap();
         assert_eq!(Settings::load_from(&file).unwrap(), Settings::default());
