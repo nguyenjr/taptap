@@ -1,19 +1,20 @@
 //! The Settings dialog: window, native child controls, hotkey capture and the
 //! message routing that turns them into `Event`s.
 
-use crate::hand_art::HAND_STYLES;
-use crate::platform::{Event, HOTKEYS_REGISTRY};
+use crate::hand_art::{HandStyle, HAND_STYLES};
+use crate::main_support::{conflict_warning_text, wide_text};
+use crate::platform::{Event, Hotkey, HOTKEYS_REGISTRY};
 use crate::settings::{
-    format_hotkey_spec, format_modifiers, modifier_flag_for_key, HotkeySpec, Modifiers,
-    MODIFIER_KEYS,
+    format_hotkey_spec, format_modifiers, modifier_flag_for_key, HotkeySpec, Modifiers, Settings,
+    SoundPreset, CLICK_SOUNDS, MODIFIER_KEYS,
 };
 use crate::status_window::query_monitor_dpi_scale;
-use crate::{
-    active_palette, allow_dark_mode, conflict_warning_text, resolve_theme_mode, rgb_to_colorref,
-    set_title_bar_theme, set_window_theme, wide_text, HandStyle, Hotkey, Settings, SoundPreset,
-    TapEffect, ThemeMode, ThemePalette, CLICK_SOUNDS, COMMON_CONTROLS, HOTKEY_CAPTURE_ACTIVE,
-    TAP_EFFECTS,
+use crate::tap_effect::{TapEffect, TAP_EFFECTS};
+use crate::theme::{
+    active_palette, allow_dark_mode, resolve_theme_mode, rgb_to_colorref, set_title_bar_theme,
+    set_window_theme, ThemeMode, ThemePalette,
 };
+use crate::{COMMON_CONTROLS, HOTKEY_CAPTURE_ACTIVE};
 use std::cell::RefCell;
 use std::sync::atomic::Ordering;
 use windows::core::{w, PCWSTR};
@@ -127,11 +128,6 @@ pub(crate) unsafe extern "system" fn settings_wnd_proc(
             return LRESULT(state.bg_brush.0 as isize);
         }
     }
-    if msg == WM_DPICHANGED {
-        // Scale the font and layout on the UI thread, where the dialog lives.
-        let _ = PostMessageW(hwnd, WM_APP + msg, wparam, lparam);
-        return LRESULT(0);
-    }
     if matches!(msg, WM_COMMAND | WM_HSCROLL | WM_CLOSE)
         || (msg == WM_ACTIVATE && (wparam.0 & 0xFFFF) == 0)
     {
@@ -203,9 +199,9 @@ fn fold_capture_modifier(mods: &mut Modifiers, key: CaptureKey) -> Option<String
     }
     let prefix = format_modifiers(*mods);
     Some(if prefix.is_empty() {
-        "Press a keyâ€¦".to_string()
+        "Press a key…".to_string()
     } else {
-        format!("{prefix}â€¦")
+        format!("{prefix}…")
     })
 }
 
@@ -717,6 +713,12 @@ impl SettingsDialog {
         ))
     }
 
+    /// Whether `hwnd` is one of the hotkey buttons a capture takes keys from:
+    /// key events for it belong to the capture, not to focus movement.
+    pub(crate) fn is_capture_target(&self, hwnd: HWND) -> bool {
+        self.capturing.is_some() && self.hotkey_items.iter().any(|(_, item)| *item == hwnd)
+    }
+
     pub(crate) fn start_capture(&mut self, id: usize) {
         let Some((hotkey, hwnd)) = self.hotkey_control(id) else {
             return;
@@ -727,7 +729,7 @@ impl SettingsDialog {
         self.capturing = Some(hotkey);
         self.capture_mods = Modifiers::default();
         HOTKEY_CAPTURE_ACTIVE.store(true, Ordering::SeqCst);
-        Self::set_text(hwnd, "Press a keyâ€¦");
+        Self::set_text(hwnd, "Press a key…");
     }
 
     pub(crate) fn cancel_capture(&mut self) {
@@ -1261,26 +1263,26 @@ mod tests {
         let mut mods = Modifiers::default();
         assert_eq!(
             fold_capture_modifier(&mut mods, CaptureKey::Down(0x11)),
-            Some("Ctrl+â€¦".to_string())
+            Some("Ctrl+…".to_string())
         );
         assert_eq!(
             fold_capture_modifier(&mut mods, CaptureKey::Down(0x10)),
-            Some("Ctrl+Shift+â€¦".to_string())
+            Some("Ctrl+Shift+…".to_string())
         );
         // Auto-repeat of a held modifier changes nothing.
         assert_eq!(
             fold_capture_modifier(&mut mods, CaptureKey::Down(0x11)),
-            Some("Ctrl+Shift+â€¦".to_string())
+            Some("Ctrl+Shift+…".to_string())
         );
         // Releasing a modifier drops it from the set and from the label.
         assert_eq!(
             fold_capture_modifier(&mut mods, CaptureKey::Up(0x10)),
-            Some("Ctrl+â€¦".to_string())
+            Some("Ctrl+…".to_string())
         );
         assert_eq!(mods, Modifiers::from_bits(MOD_CONTROL));
         assert_eq!(
             fold_capture_modifier(&mut mods, CaptureKey::Up(0x11)),
-            Some("Press a keyâ€¦".to_string())
+            Some("Press a key…".to_string())
         );
         assert!(mods.is_empty());
         // A non-modifier key is the capture's final key, not a modifier change.
@@ -1289,6 +1291,40 @@ mod tests {
             None
         );
         assert_eq!(fold_capture_modifier(&mut mods, CaptureKey::Up(0x4B)), None);
+    }
+
+    #[test]
+    pub(crate) fn capture_targets_are_the_hotkey_buttons_while_capturing() {
+        let target = HWND(0x1234 as *mut _);
+        let other = HWND(0x5678 as *mut _);
+        // Built by hand: this only decides which window a capture takes keys from.
+        let mut dialog = SettingsDialog {
+            hwnd: HWND::default(),
+            draft: Settings::default(),
+            style_combo: HWND::default(),
+            sound_combo: HWND::default(),
+            effect_combo: HWND::default(),
+            hotkey_items: vec![(Hotkey::ToggleActive, target)],
+            controls: Vec::new(),
+            child_hwnds: Vec::new(),
+            groupbox_hwnds: Vec::new(),
+            tab_order: Vec::new(),
+            size_slider: HWND::default(),
+            volume_slider: HWND::default(),
+            size_label: HWND::default(),
+            volume_label: HWND::default(),
+            warning: HWND::default(),
+            font: HFONT::default(),
+            capturing: None,
+            capture_mods: Modifiers::default(),
+        };
+        // No capture in progress: no window owns the keys.
+        assert!(!dialog.is_capture_target(target));
+        dialog.capturing = Some(Hotkey::ToggleActive);
+        assert!(dialog.is_capture_target(target));
+        assert!(!dialog.is_capture_target(other), "not a hotkey button");
+        dialog.capturing = None;
+        assert!(!dialog.is_capture_target(target));
     }
 
     #[test]

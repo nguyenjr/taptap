@@ -1,15 +1,15 @@
 //! The error log: failures in release builds leave a record here, since a
 //! release build has no console for `eprintln!` output.
 
+use crate::fs_util::{app_data_dir, atomic_write};
 use std::fs;
-use std::path::{Path, PathBuf};
 
 /// Entries are dropped, oldest first, once the log would pass this size.
-pub const MAX_LOG_BYTES: u64 = 64 * 1024;
+pub(crate) const MAX_LOG_BYTES: u64 = 64 * 1024;
 
 /// One log line: a timestamp, the failure text, and the details the message
 /// box leaves out (paths, OS errors). The text is kept on one line.
-pub fn format_entry(timestamp: &str, text: &str, detail: Option<&str>) -> String {
+pub(crate) fn format_entry(timestamp: &str, text: &str, detail: Option<&str>) -> String {
     let text = one_line(text);
     match detail.map(one_line).filter(|detail| !detail.is_empty()) {
         Some(detail) => format!("[{timestamp}] {text}: {detail}"),
@@ -21,88 +21,87 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `%APPDATA%\taptap\taptap.log`, next to the settings file; in the current
-/// directory when `APPDATA` is unset.
-pub fn path() -> PathBuf {
-    match std::env::var_os("APPDATA") {
-        Some(appdata) if !appdata.is_empty() => {
-            PathBuf::from(appdata).join("taptap").join("taptap.log")
-        }
-        _ => PathBuf::from("taptap.log"),
-    }
+/// The log file and its size cap, carried together so every call site writes
+/// to the same place with the same limit.
+pub(crate) struct ErrorLog {
+    path: std::path::PathBuf,
+    cap: u64,
 }
 
-/// Append `entry` to the log at `path`, creating the directory if needed and
-/// dropping the oldest entries when the log would pass `max_bytes`.
-pub fn append(path: &Path, entry: &str, max_bytes: u64) -> std::io::Result<()> {
-    if let Some(directory) = path.parent() {
-        fs::create_dir_all(directory)?;
+impl ErrorLog {
+    /// The default log: `%APPDATA%\taptap\taptap.log` (or `taptap.log` in the
+    /// current directory when `APPDATA` is unset), capped at [`MAX_LOG_BYTES`].
+    pub(crate) fn default_path() -> Self {
+        Self::new(app_data_dir().unwrap_or_default().join("taptap.log"))
     }
 
-    let mut content = match fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error),
-    };
-    content.push_str(entry);
-    content.push('\n');
+    pub(crate) fn new(path: std::path::PathBuf) -> Self {
+        Self::with_cap(path, MAX_LOG_BYTES)
+    }
 
-    let mut start = 0;
-    while content.len() - start > max_bytes as usize {
-        match content[start..].find('\n') {
-            Some(end) => start += end + 1,
-            None => {
-                start = content.len();
-                break;
+    pub(crate) fn with_cap(path: std::path::PathBuf, cap: u64) -> Self {
+        Self { path, cap }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cap(&self) -> u64 {
+        self.cap
+    }
+
+    /// Append `entry`, creating the directory if needed and dropping the oldest
+    /// entries when the log would pass the cap.
+    pub(crate) fn append(&self, entry: &str) -> std::io::Result<()> {
+        let mut content = match fs::read_to_string(&self.path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error),
+        };
+        content.push_str(entry);
+        content.push('\n');
+
+        let mut start = 0;
+        while content.len() - start > self.cap as usize {
+            match content[start..].find('\n') {
+                Some(end) => start += end + 1,
+                None => {
+                    start = content.len();
+                    break;
+                }
             }
         }
+        atomic_write(&self.path, &content[start..])
     }
-    let kept = &content[start..];
-
-    let temporary = path.with_extension("log.tmp");
-    let result = fs::write(&temporary, kept).and_then(|()| fs::rename(&temporary, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{append, format_entry, MAX_LOG_BYTES};
-    use std::fs;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use super::ErrorLog;
+    use crate::test_support::TempDir;
 
-    static NEXT_DIR: AtomicU32 = AtomicU32::new(0);
-
-    struct TempDir {
-        path: PathBuf,
+    struct TempLog {
+        dir: TempDir,
     }
 
-    impl TempDir {
+    impl TempLog {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "taptap-error-log-test-{}-{}",
-                std::process::id(),
-                NEXT_DIR.fetch_add(1, Ordering::SeqCst)
-            ));
-            Self { path }
+            Self {
+                dir: TempDir::new("taptap-error-log-test"),
+            }
         }
 
-        fn log(&self) -> PathBuf {
-            self.path.join("nested").join("taptap.log")
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
+        fn log(&self) -> ErrorLog {
+            ErrorLog::new(self.dir.path().join("nested").join("taptap.log"))
         }
     }
 
     #[test]
     fn an_entry_is_a_timestamped_line_with_its_detail() {
+        use super::format_entry;
         assert_eq!(
             format_entry(
                 "2026-12-13 10:04:05",
@@ -123,41 +122,34 @@ mod tests {
 
     #[test]
     fn entries_append_in_order_across_calls() {
-        let dir = TempDir::new();
+        use super::format_entry;
+        let dir = TempLog::new();
         let log = dir.log();
-        append(
-            &log,
-            &format_entry("t1", "First failure.", None),
-            MAX_LOG_BYTES,
-        )
-        .unwrap();
-        append(
-            &log,
-            &format_entry("t2", "Second failure.", None),
-            MAX_LOG_BYTES,
-        )
-        .unwrap();
+        log.append(&format_entry("t1", "First failure.", None))
+            .unwrap();
+        log.append(&format_entry("t2", "Second failure.", None))
+            .unwrap();
         assert_eq!(
-            fs::read_to_string(&log).unwrap(),
+            std::fs::read_to_string(log.path()).unwrap(),
             "[t1] First failure.\n[t2] Second failure.\n"
         );
     }
 
     #[test]
     fn the_oldest_entries_are_dropped_past_the_size_cap() {
-        let dir = TempDir::new();
-        let log = dir.log();
+        use super::format_entry;
+        let dir = TempLog::new();
         let entry = format_entry("t", "x", None);
-        let max_bytes = (entry.len() + 1) as u64 * 2;
+        let log = ErrorLog::with_cap(dir.log().path().to_path_buf(), (entry.len() + 1) as u64 * 2);
         for _ in 0..5 {
-            append(&log, &entry, max_bytes).unwrap();
+            log.append(&entry).unwrap();
         }
-        let content = fs::read_to_string(&log).unwrap();
+        let content = std::fs::read_to_string(log.path()).unwrap();
         assert_eq!(content, format!("{entry}\n{entry}\n"));
-        assert!(content.len() as u64 <= max_bytes);
+        assert!(content.len() as u64 <= log.cap());
 
         // A single entry larger than the cap still leaves its newest lines.
-        append(&log, "a much longer line than the cap", 5).unwrap();
-        assert_eq!(fs::read_to_string(&log).unwrap(), "");
+        log.append("a much longer line than the cap").unwrap();
+        assert_eq!(std::fs::read_to_string(log.path()).unwrap(), "");
     }
 }

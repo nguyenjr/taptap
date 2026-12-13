@@ -4,11 +4,17 @@ const KNUCKLE_RIGHT: &str = "M 142 134 C 138 145, 132 152, 127 157";
 const GINGERBREAD_PATH: &str = "M 76 108 L 76 34 C 76 14, 104 14, 104 34 L 104 88 C 106 72, 128 72, 130 88 C 134 76, 154 78, 154 94 C 158 84, 176 90, 174 108 C 174 144, 166 174, 156 190 C 150 198, 139 200, 126 200 L 90 200 C 76 200, 70 189, 72 173 C 64 160, 52 148, 42 132 C 28 114, 26 96, 42 90 C 52 86, 62 96, 70 106 Z";
 const CUFF_SQUIGGLE: &str = "M 86 174 Q 93 165, 100 174 T 114 174 T 128 174 T 142 174 T 150 172";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HandStyle(u8);
 
+impl Default for HandStyle {
+    /// The first registry row, Classic, is the default Hand.
+    fn default() -> Self {
+        Self::CLASSIC
+    }
+}
+
 impl HandStyle {
-    #[cfg(test)]
     pub const CLASSIC: Self = Self(0);
     #[cfg(test)]
     pub const GINGERBREAD: Self = Self(1);
@@ -189,6 +195,12 @@ mod tests {
         }
         assert_eq!(HandStyle::CLASSIC.binding().id, "classic");
         assert_eq!(HandStyle::GINGERBREAD.binding().id, "gingerbread");
+    }
+
+    #[test]
+    fn the_default_hand_is_the_first_registry_row() {
+        assert_eq!(HandStyle::default(), HandStyle::CLASSIC);
+        assert_eq!(HandStyle::default().binding().id, HAND_STYLES[0].id);
     }
 
     #[test]

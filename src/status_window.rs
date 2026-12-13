@@ -3,7 +3,7 @@
 
 use crate::platform::Hotkey;
 use crate::settings::{format_hotkey_spec, HotkeyMap};
-use crate::{active_palette, allow_dark_mode, resolve_theme_mode, ThemeMode};
+use crate::theme::{active_palette, allow_dark_mode, resolve_theme_mode, ThemeMode};
 use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HANDLE, HINSTANCE, HWND, POINT, RECT, SIZE};
@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 fn status_text(hotkeys: HotkeyMap) -> String {
     format!(
-        "Presentation Mode Ã¢â‚¬â€ clicks suppressed Ã‚Â· {} to exit",
+        "Presentation Mode — clicks suppressed · {} to exit",
         format_hotkey_spec(hotkeys.spec(Hotkey::TogglePresentation))
     )
 }
@@ -315,6 +315,18 @@ impl StatusWindow {
         self.render();
     }
 
+    pub(crate) fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    /// A monitor DPI change: the pill re-places and re-scales on the pointer's
+    /// new monitor, then redraws. Only the genuine OS message reaches this
+    /// (the suggested rectangle is never read here).
+    pub(crate) fn dpi_changed(&mut self) {
+        self.place_on_pointer_monitor();
+        self.render();
+    }
+
     /// Follows the pointer to its display: repositions the pill and, when that
     /// display's DPI differs from the current one, recreates the font and the
     /// drawing surface at the new scale.
@@ -490,6 +502,14 @@ mod tests {
         assert!(!text.contains("Presentation Mode On"));
         assert!(text.contains("clicks suppressed"));
         assert!(text.contains(&format_hotkey_spec(map.spec(Hotkey::TogglePresentation))));
+        // The exact user-visible line: an em dash and a middle dot, not
+        // mojibake from a mis-decoded source file.
+        assert!(
+            text.starts_with("Presentation Mode — clicks suppressed · "),
+            "{text}"
+        );
+        assert!(text.ends_with(" to exit"), "{text}");
+        assert!(!text.contains('\u{FFFD}'), "{text}");
     }
 
     #[test]
