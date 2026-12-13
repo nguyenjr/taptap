@@ -1,0 +1,28 @@
+# Architecture
+
+- `src/main.rs` — entrypoint and all Win32: layered window, Presentation Mode status window, Settings dialog, low-level mouse hook, tray menu, render thread, message loop, single-instance mutex `Local\TapTap_SingleInstance_Mutex` (second launch shows an "already running" message then exits).
+- `src/overlay_state.rs` — Overlay State is the single authority for Active, Presentation Mode, Hand Style, Hand Size, Tap Effect, Click Sound, Volume and the hotkey map, plus per-session failure-notification bookkeeping; `snapshot()` / `apply(Command)` are its interface, with atomics hidden as implementation detail.
+- `src/platform.rs` — `Platform` trait and `Event`/`Effect` enums are the seam; test-only `FakePlatform` lets logic be tested without Windows. State changes cross it as one `StateChanged` effect, not per-value writes.
+- `src/app.rs` — maps events to commands and emits side effects; review rules live in `CODING_STANDARDS.md`.
+- When adding or debugging native controls, notifications or UI, read `docs/notes/win32-ui-facts.md`.
+- Hotkeys: `HOTKEYS` and `HOTKEY_IDS` in `platform.rs` fix action order and IDs; `HOTKEY_BINDINGS` in `main.rs` holds display-label templates; registered bindings come from the hotkey map in `settings.rs`. A new/changed hotkey means editing those tables in the same order, the map defaults, `app.rs` mapping and the README table.
+- Tray menu: `menu_bindings()` in `main.rs` is the single source for item IDs, labels and `MenuAction`s (hand rows come from `HAND_STYLES`); `menu_action` is a table lookup with a direct unit test. Add menu items there.
+- `src/hand_art.rs` is shared SVG markup: `#[path]`-included by `build.rs` (generates the .ico), rendered for the runtime hand (`physics_render.rs`) and tray icon (`main.rs`). Edit it and all three change; no image assets. `HAND_STYLES` is the append-only registry (id, menu id, label, markup, silhouette, arm spec) for Classic/Gingerbread and future Hands — add a row, never reorder.
+- `src/tap_effect.rs` is the append-only `TAP_EFFECTS` registry (id, menu id, label) for the Impact styles a Poke can draw — Comic and Winter today. Adding an effect means a row here plus a draw branch in `physics_render.rs`.
+- `src/audio.rs` synthesizes all five WAVs in memory at startup (rodio, `wav` feature only); no audio assets.
+- `src/cursor.rs` swaps all 13 system cursors for a blank cursor and restores them on shutdown, panic, Ctrl-C and Ctrl-close; a hidden watchdog child process (`--restore-cursors`) restores them if the app is force-killed — don't leave cursors hidden while debugging.
+- Settings: `%APPDATA%\taptap\settings.txt` (or `settings.txt` in cwd when `APPDATA` unset), `key=value` for `scale_pct`/`hand_style`/`tap_effect`/`sound`/`volume` and five `hotkey_*` entries in `<mods>:<vk>` decimal form; saved via temp file + rename. Scale clamps to 50–200, volume to 0–100.
+
+## main.rs landmarks
+
+`src/main.rs` is the large file; these names anchor the regions (grep for them rather than reading by line number):
+
+- `HookContext` / `HOOK_STATE` / `mouse_hook_proc` — the low-level mouse hook and the position atomics it publishes.
+- `HookContext::wait_for_wake`, `WakeEvent`, `FrameDecision`, `frame_decision`, `blocking_timeout` — the event-driven render loop's wait and pacing.
+- `ForegroundWatch` / `process_is_elevated` / `WM_APP_PAUSE_INPUT` — pausing while an elevated window is in front.
+- `spawn_render_thread` / `run_render_thread` / `PokeAnimator` (in `physics_render.rs`) — rendering, dirty presentation and the DIB.
+- `Win32Platform` (`next_event`, `emit`, `set_input_paused`, `handle_settings_message`) — the `Platform` implementation and message loop.
+- `StatusWindow` — the Presentation Mode status line.
+- `SettingsDialog` / `settings_wnd_proc` / the `ID_*` constants — the Settings window.
+- `TrayControls` / `create_tray_icon` / `menu_bindings` / `MenuAction` handling — the tray.
+- `SINGLE_INSTANCE_MUTEX` and `fn main` — startup, single instance, watchdog dispatch.
