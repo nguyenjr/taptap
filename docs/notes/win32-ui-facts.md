@@ -39,3 +39,12 @@ Cached facts about the UI dependencies. Verify against the pinned versions only 
 
 - In debug builds, set `TAPTAP_NO_HIDE_CURSOR=1` to keep the System Cursor visible while exercising the Overlay. Release builds always hide it.
 - Run `powershell -File scripts/check.ps1 -Desktop` (or `cargo test -- --ignored settings_edit_vertical_centering_probe --nocapture`) in a desktop session to exercise GUI and audio-output probes.
+
+## Desktop session
+
+- Task Manager and administrator consoles run elevated. A medium-integrity process cannot stop them (`Access denied`), send them window messages or input (UIPI), and its low-level mouse hook receives no input aimed at them. TapTap pauses in that case (`Win32Platform::set_input_paused`): it restores the System Cursors and hides the Overlay until the elevated window is no longer in front.
+- `SetForegroundWindow` from a background process is rejected by the foreground lock. Switch windows from the user's session instead of scripting it.
+- `GetCursor()` is thread-scoped and can stay stale after `SetSystemCursor` updates the table elsewhere. Do not use it to assert global cursor state; check `SetSystemCursor` results or ask the user.
+- `SystemParametersInfoW(SPI_SETCURSORS)` can fail with `ERROR_INVALID_HANDLE` (6). Reinstalling the 13 System Cursors with `LoadCursorW` + `CopyIcon` + `SetSystemCursor` works; `src/cursor.rs` does both and also re-sets the current cursor.
+- TapTap's hidden watchdog (`taptap.exe --restore-cursors ...`) exits and restores the System Cursors when the main process dies. Never kill it while debugging, and restore cursors in a `finally` in any script that hides them.
+- Injected mouse input (`mouse_event`) reaches the app's hook while the foreground window has the same integrity, so it is fine for load tests. Injected keystrokes did not toggle the app's Global Hotkeys in this session - drive state another way or ask the user.
