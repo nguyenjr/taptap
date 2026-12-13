@@ -35,7 +35,7 @@ Both effects scatter in every direction, and Combo Heat grows their count, size,
 - **Spring-driven animation** — damped oscillators drive translation, wrist tilt, and scaling. Rapid clicks compound combo heat, winding the hand up for harder strikes.
 - **Tap effects** — Comic (tapered rays, staggered bursts, shockwave arcs) or Winter (outlined six-arm snowflakes with chevron branches, centre dots, and a frost ring). Bursts scatter in every direction, and combo heat grows their count, size, travel distance, and colour.
 - **Procedural audio** — five built-in click sounds (Wood Knock, Click, Bell, balloon-pop Pop, and Jingle Bell) generated in memory with no asset files. Combo heat raises pitch and intensity; volume runs from Off to 100%.
-- **Presentation Mode** — while the overlay is Active, suppresses mouse clicks globally while keeping the animation and sound, so you can point at screen elements without activating them. A status line at the bottom-right of the screen shows while Presentation Mode is suppressing clicks and names the exit hotkey.
+- **Presentation Mode** — while the overlay is Active, suppresses left and right mouse clicks globally while keeping the animation and sound, so you can point at screen elements without activating them. Middle-click, the back/forward buttons, and scrolling are not suppressed. A status line at the bottom-right of the screen shows while Presentation Mode is suppressing clicks and names the exit hotkey.
 - **Customizable hand size** — presets (75%, 100%, 135%, 175%) plus 10% steps, clamped to 50–200%.
 - **Hand styles** — Classic and Gingerbread, with the same geometry and hotspot; the Gingerbread Hand is light brown with white icing piping and a squiggle cuff.
 - **Robust failsafes** — restores the system cursors on exit, crash, or emergency termination.
@@ -53,7 +53,7 @@ These are the default bindings; each can be changed in the Settings window.
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl + Shift + P` | Toggle the overlay Active / Inactive (restores the system cursor) |
-| `Ctrl + Shift + M` | Toggle Presentation Mode (blocks clicks while keeping animation and sound) |
+| `Ctrl + Shift + M` | Toggle Presentation Mode (blocks left and right clicks while keeping animation and sound) |
 | `Ctrl + Shift + =` | Increase hand size by 10% |
 | `Ctrl + Shift + -` | Decrease hand size by 10% |
 | `Ctrl + Shift + Q` | Emergency quit and cursor restore |
@@ -73,7 +73,7 @@ Right-click the tray icon to:
 - Open the Settings window.
 - Quit.
 
-While the overlay is Active, Presentation Mode deliberately suppresses mouse clicks across the desktop, so the tray cannot be used while it is on — use the hotkeys to leave that state or quit. Toggling the overlay Inactive ends click suppression. If the Global Hotkey for Presentation Mode could not be registered, Presentation Mode turns itself off so the mouse stays usable.
+While the overlay is Active, Presentation Mode deliberately suppresses left and right mouse clicks across the desktop, so the tray cannot be used while it is on — use the hotkeys to leave that state or quit. Middle-click, the back/forward buttons, and scrolling are not suppressed. Toggling the overlay Inactive ends click suppression. If the Global Hotkey for Presentation Mode could not be registered, Presentation Mode turns itself off so the mouse stays usable.
 
 Some windows run elevated (Task Manager, an administrator console). Windows does not deliver mouse input aimed at them to TapTap's hook, so while one of them is in front TapTap pauses: it gives your pointer back and hides the overlay until that window is no longer in front. Global hotkeys keep working during the pause.
 
