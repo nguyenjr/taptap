@@ -1,7 +1,8 @@
 # Architecture
 
-- `src/main.rs` — entrypoint and all Win32: layered window, Presentation Mode status window, low-level mouse hook, tray menu, render thread, message loop, single-instance mutex `Local\TapTap_SingleInstance_Mutex` (second launch shows an "already running" message then exits).
+- `src/main.rs` — entrypoint and all Win32: layered window, low-level mouse hook, tray menu, render thread, message loop, single-instance mutex `Local\TapTap_SingleInstance_Mutex` (second launch shows an "already running" message then exits).
 - `src/settings_dialog.rs` — the Settings dialog: `SettingsDialog`, its native child controls, Global Hotkey capture, the `ID_*` control ids, `settings_wnd_proc` and `settings_intent` routing. `Win32Platform::handle_settings_message` in `main.rs` feeds it window messages.
+- `src/status_window.rs` — the Presentation Mode status pill (`StatusWindow`): layered click-through window, DIB + GDI text rendered with tiny-skia, placed on the pointer's monitor at its DPI. `query_monitor_dpi_scale` / `monitor_dpi_scale` are the shared per-monitor DPI helpers.
 - `src/overlay_state.rs` — Overlay State is the single authority for Active, Presentation Mode, Hand Style, Hand Size, Tap Effect, Click Sound, Volume and the hotkey map, plus per-session failure-notification bookkeeping; `snapshot()` / `apply(Command)` are its interface, with atomics hidden as implementation detail.
 - `src/platform.rs` — `Platform` trait and `Event`/`Effect` enums are the seam; test-only `FakePlatform` lets logic be tested without Windows. State changes cross it as one `StateChanged` effect, not per-value writes; a control previewing a value (slider drag) emits `PreviewChanged`, which only wakes the render thread, and the final commit emits `StateChanged`.
 - `src/app.rs` — maps events to commands and emits side effects; review rules live in `CODING_STANDARDS.md`.
@@ -24,7 +25,7 @@
 - `ForegroundWatch` / `process_is_elevated` / `WM_APP_PAUSE_INPUT` — pausing while an elevated window is in front.
 - `spawn_render_thread` / `run_render_thread` / `PokeAnimator` (in `physics_render.rs`) — rendering, dirty presentation and the DIB.
 - `Win32Platform` (`next_event`, `emit`, `set_input_paused`, `handle_settings_message`) — the `Platform` implementation and message loop.
-- `StatusWindow` — the Presentation Mode status line.
+- `StatusWindow` — the Presentation Mode status line; now in `status_window.rs`.
 - `SettingsDialog` / `settings_wnd_proc` / the `ID_*` constants — the Settings window; these now live in `settings_dialog.rs`, and `handle_settings_message` is what routes to them.
 - `TrayControls` / `create_tray_icon` / `menu_bindings` / `MenuAction` handling — the tray.
 - `SINGLE_INSTANCE_MUTEX` and `fn main` — startup, single instance, watchdog dispatch.

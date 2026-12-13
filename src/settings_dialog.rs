@@ -7,11 +7,12 @@ use crate::settings::{
     format_hotkey_spec, format_modifiers, modifier_flag_for_key, HotkeySpec, Modifiers,
     MODIFIER_KEYS,
 };
+use crate::status_window::query_monitor_dpi_scale;
 use crate::{
-    active_palette, allow_dark_mode, conflict_warning_text, query_monitor_dpi_scale,
-    resolve_theme_mode, rgb_to_colorref, set_title_bar_theme, set_window_theme, wide_text,
-    HandStyle, Hotkey, Settings, SoundPreset, TapEffect, ThemeMode, ThemePalette, CLICK_SOUNDS,
-    COMMON_CONTROLS, HOTKEY_CAPTURE_ACTIVE, TAP_EFFECTS,
+    active_palette, allow_dark_mode, conflict_warning_text, resolve_theme_mode, rgb_to_colorref,
+    set_title_bar_theme, set_window_theme, wide_text, HandStyle, Hotkey, Settings, SoundPreset,
+    TapEffect, ThemeMode, ThemePalette, CLICK_SOUNDS, COMMON_CONTROLS, HOTKEY_CAPTURE_ACTIVE,
+    TAP_EFFECTS,
 };
 use std::cell::RefCell;
 use std::sync::atomic::Ordering;
