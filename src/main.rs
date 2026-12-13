@@ -18,7 +18,10 @@ use hand_art::{glove_markup, HandArtParams, HandStyle, HAND_STYLES};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use overlay_state::{OverlayState, OverlayStateSnapshot, SnapshotCache};
 use physics_render::{PokeAnimator, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y};
-use platform::{Effect, Event, Hotkey, MenuAction, NotifyKind, Platform, HOTKEYS, HOTKEY_IDS};
+use platform::{
+    Effect, Event, Hotkey, HotkeyBinding, MenuAction, NotifyKind, Platform, HOTKEYS,
+    HOTKEYS_REGISTRY, HOTKEY_IDS,
+};
 use resvg::usvg::{Options, Tree};
 use settings::{
     format_hotkey_spec, format_modifiers, modifier_flag_for_key, HotkeyMap, HotkeySpec, Modifiers,
@@ -334,12 +337,6 @@ impl HookContext {
     }
 }
 
-struct HotkeyBinding {
-    hotkey: Hotkey,
-    label: &'static str,
-    menu_label: &'static str,
-}
-
 impl HotkeyBinding {
     fn display_label(&self, map: HotkeyMap) -> String {
         fill_hotkey_template(self.label, map, self.hotkey)
@@ -369,33 +366,7 @@ fn conflict_warning_text(map: HotkeyMap, other: Hotkey) -> String {
     format!("Already assigned to {label}. Choose another combination.")
 }
 
-const HOTKEY_BINDINGS: [HotkeyBinding; 5] = [
-    HotkeyBinding {
-        hotkey: Hotkey::ToggleActive,
-        label: "Active ({})",
-        menu_label: "Active ({})",
-    },
-    HotkeyBinding {
-        hotkey: Hotkey::TogglePresentation,
-        label: "Presentation Mode ({})",
-        menu_label: "Presentation Mode ({})",
-    },
-    HotkeyBinding {
-        hotkey: Hotkey::Quit,
-        label: "Quit ({})",
-        menu_label: "Quit ({})",
-    },
-    HotkeyBinding {
-        hotkey: Hotkey::ScaleUp,
-        label: "Increase Size ({})",
-        menu_label: "Increase Size (+10%) [{}]",
-    },
-    HotkeyBinding {
-        hotkey: Hotkey::ScaleDown,
-        label: "Decrease Size ({})",
-        menu_label: "Decrease Size (-10%) [{}]",
-    },
-];
+const HOTKEY_BINDINGS: &[HotkeyBinding] = HOTKEYS_REGISTRY;
 
 fn cursor_hiding_enabled() -> bool {
     !cfg!(debug_assertions) || std::env::var_os("TAPTAP_NO_HIDE_CURSOR").is_none()
@@ -3470,6 +3441,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{hotkey_fields, MOD_ALT, MOD_CONTROL};
     use std::thread;
     use std::time::Duration;
     use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -3660,6 +3632,40 @@ mod tests {
             [0x50, 0x4D, 0x51, 0xBB, 0xBD]
         );
         assert!(defaults.specs.iter().all(|spec| spec.mods.bits() == 6));
+
+        // Every registry row reaches the settings file: its key is written and
+        // its value reads back for that action.
+        let mut keys: Vec<&str> = hotkey_fields().map(|(key, _)| key).collect();
+        assert_eq!(keys.len(), HOTKEYS.len());
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), HOTKEYS.len(), "duplicate hotkey field key");
+        for (index, binding) in HOTKEYS_REGISTRY.iter().enumerate() {
+            let spec = HotkeySpec::new(MOD_CONTROL | MOD_ALT, 0x41);
+            let mut hotkeys = HotkeyMap::default();
+            hotkeys.replace(binding.hotkey, spec);
+            let text = Settings {
+                hotkeys,
+                ..Default::default()
+            }
+            .serialize();
+            assert_eq!(hotkeys.spec(binding.hotkey), spec);
+            assert_eq!(defaults.specs[index], binding.default);
+            assert!(
+                text.lines()
+                    .any(|line| line == format!("{}=3:65", binding.file_key)),
+                "{} is not written for {:?}",
+                binding.file_key,
+                binding.hotkey
+            );
+            assert_eq!(
+                Settings::parse(&text).hotkeys.spec(binding.hotkey),
+                spec,
+                "{} does not read back for {:?}",
+                binding.file_key,
+                binding.hotkey
+            );
+        }
     }
 
     #[test]
