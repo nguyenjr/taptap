@@ -1,16 +1,24 @@
 use crate::overlay_state::{Command, OverlayState};
 use crate::platform::{Effect, Event, Hotkey, MenuAction, NotifyKind, Platform};
-use crate::settings::HotkeyMap;
+use crate::settings::{HotkeyMap, Settings};
 use std::sync::Arc;
 
 pub struct App {
     state: Arc<OverlayState>,
+    /// Settings last written to disk, so a preview that already applied the
+    /// final value does not swallow the save at the end of a drag.
+    saved: Settings,
     quit: bool,
 }
 
 impl App {
     pub fn new(state: Arc<OverlayState>) -> Self {
-        Self { state, quit: false }
+        let saved = state.settings();
+        Self {
+            state,
+            saved,
+            quit: false,
+        }
     }
 
     #[cfg(test)]
@@ -87,15 +95,30 @@ impl App {
                 let previous = self.state.settings();
                 self.state.apply(Command::SettingsLoaded(settings));
                 let updated = self.state.settings();
-                if previous == updated {
+                if previous == updated && updated == self.saved {
                     return;
                 }
                 if previous.sound != updated.sound {
                     platform.emit(Effect::PreviewClickSound(updated.sound));
                 }
-                platform.emit(Effect::SaveSettings(updated));
+                if updated != self.saved {
+                    self.saved = updated;
+                    platform.emit(Effect::SaveSettings(updated));
+                }
                 if previous.hotkeys != updated.hotkeys {
                     platform.emit(Effect::RegisterHotkeys(updated.hotkeys));
+                }
+                platform.emit(Effect::StateChanged);
+            }
+            Event::SettingsPreview(settings) => {
+                let previous = self.state.settings();
+                self.state.apply(Command::SettingsLoaded(settings));
+                let updated = self.state.settings();
+                if previous == updated {
+                    return;
+                }
+                if previous.sound != updated.sound {
+                    platform.emit(Effect::PreviewClickSound(updated.sound));
                 }
                 platform.emit(Effect::StateChanged);
             }
@@ -524,6 +547,47 @@ mod tests {
         assert!(platform
             .effects
             .contains(&Effect::PreviewClickSound(SoundPreset::Bell)));
+    }
+
+    #[test]
+    fn a_slider_drag_previews_live_and_saves_once_when_it_ends() {
+        let mut platform = FakePlatform::new(vec![]);
+        let mut app = App::new(Arc::new(OverlayState::new()));
+        app.handle(Event::SettingsLoaded(Settings::default()), &mut platform);
+        platform.effects.clear();
+        for scale_pct in [110, 120, 130] {
+            app.handle(
+                Event::SettingsPreview(Settings {
+                    scale_pct,
+                    ..Default::default()
+                }),
+                &mut platform,
+            );
+        }
+        assert_eq!(app.state().scale_pct, 130);
+        assert_eq!(
+            platform
+                .effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::SaveSettings(_)))
+                .count(),
+            0
+        );
+
+        let final_settings = Settings {
+            scale_pct: 130,
+            ..Default::default()
+        };
+        app.handle(Event::SettingsPreview(final_settings), &mut platform);
+        app.handle(Event::SettingsChanged(final_settings), &mut platform);
+        assert_eq!(
+            platform
+                .effects
+                .iter()
+                .filter(|effect| **effect == Effect::SaveSettings(final_settings))
+                .count(),
+            1
+        );
     }
 
     #[test]
