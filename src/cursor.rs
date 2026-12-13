@@ -9,10 +9,12 @@ use windows::Win32::System::Threading::{
     SYNCHRONIZATION_SYNCHRONIZE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CopyIcon, CreateCursor, DestroyCursor, SetSystemCursor, SystemParametersInfoW, HCURSOR, HICON,
-    OCR_APPSTARTING, OCR_CROSS, OCR_HAND, OCR_HELP, OCR_IBEAM, OCR_NO, OCR_NORMAL, OCR_SIZEALL,
-    OCR_SIZENESW, OCR_SIZENS, OCR_SIZENWSE, OCR_SIZEWE, OCR_WAIT, SPIF_SENDCHANGE, SPI_SETCURSORS,
-    SYSTEM_CURSOR_ID,
+    CopyIcon, CreateCursor, DestroyCursor, LoadCursorW, SetCursor, SetSystemCursor,
+    SystemParametersInfoW, HCURSOR, HICON, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, IDC_HAND,
+    IDC_HELP, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
+    IDC_WAIT, OCR_APPSTARTING, OCR_CROSS, OCR_HAND, OCR_HELP, OCR_IBEAM, OCR_NO, OCR_NORMAL,
+    OCR_SIZEALL, OCR_SIZENESW, OCR_SIZENS, OCR_SIZENWSE, OCR_SIZEWE, OCR_WAIT, SPIF_SENDCHANGE,
+    SPI_SETCURSORS, SYSTEM_CURSOR_ID,
 };
 
 static CURSOR_HIDDEN: Mutex<bool> = Mutex::new(false);
@@ -33,6 +35,24 @@ const CURSOR_IDS: [SYSTEM_CURSOR_ID; 13] = [
     OCR_HAND,
     OCR_APPSTARTING,
     OCR_HELP,
+];
+
+/// The standard cursor each hidden System Cursor is restored from, paired with
+/// the System Cursor it replaces. Same order as [`CURSOR_IDS`].
+const CURSOR_SOURCES: [(PCWSTR, SYSTEM_CURSOR_ID); 13] = [
+    (IDC_ARROW, OCR_NORMAL),
+    (IDC_IBEAM, OCR_IBEAM),
+    (IDC_WAIT, OCR_WAIT),
+    (IDC_CROSS, OCR_CROSS),
+    (IDC_SIZENWSE, OCR_SIZENWSE),
+    (IDC_SIZENESW, OCR_SIZENESW),
+    (IDC_SIZEWE, OCR_SIZEWE),
+    (IDC_SIZENS, OCR_SIZENS),
+    (IDC_SIZEALL, OCR_SIZEALL),
+    (IDC_NO, OCR_NO),
+    (IDC_HAND, OCR_HAND),
+    (IDC_APPSTARTING, OCR_APPSTARTING),
+    (IDC_HELP, OCR_HELP),
 ];
 
 pub fn install_failsafes() {
@@ -103,8 +123,51 @@ pub fn restore_system_cursors() {
 
 fn restore_system_cursors_now() {
     unsafe {
-        let _ = SystemParametersInfoW(SPI_SETCURSORS, 0, None, SPIF_SENDCHANGE);
+        // The system-wide reset is cheapest when it works, but it can fail
+        // (ERROR_INVALID_HANDLE has been seen), so fall back to reinstalling
+        // each System Cursor rather than leaving them hidden.
+        if SystemParametersInfoW(SPI_SETCURSORS, 0, None, SPIF_SENDCHANGE).is_err() {
+            if cfg!(debug_assertions) {
+                eprintln!("TapTap: SPI_SETCURSORS failed; restoring each System Cursor.");
+            }
+            let restored = reinstall_standard_cursors();
+            if cfg!(debug_assertions) && restored < CURSOR_SOURCES.len() {
+                eprintln!(
+                    "TapTap: restored {restored} of {} System Cursors.",
+                    CURSOR_SOURCES.len()
+                );
+            }
+        }
+        // Restoring the table does not refresh the cursor already displayed:
+        // it can keep the hidden handle until something re-sets it.
+        if let Ok(arrow) = LoadCursorW(None, IDC_ARROW) {
+            SetCursor(arrow);
+        }
     }
+}
+
+/// Reinstalls the standard cursor for every hidden System Cursor and returns
+/// how many were restored. `SetSystemCursor` takes ownership of a successful
+/// copy, so only failed copies are destroyed.
+fn reinstall_standard_cursors() -> usize {
+    let mut restored = 0;
+    unsafe {
+        for (source, id) in CURSOR_SOURCES {
+            let Ok(original) = LoadCursorW(None, source) else {
+                continue;
+            };
+            let Ok(copy) = CopyIcon(HICON(original.0)) else {
+                continue;
+            };
+            let cursor = HCURSOR(copy.0);
+            if SetSystemCursor(cursor, id).is_ok() {
+                restored += 1;
+            } else {
+                let _ = DestroyCursor(cursor);
+            }
+        }
+    }
+    restored
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -225,6 +288,26 @@ mod tests {
             .map(OsString::from)
             .collect::<Vec<_>>()
             .into_iter()
+    }
+
+    #[test]
+    fn every_hidden_cursor_has_a_standard_source_and_matching_id() {
+        assert_eq!(super::CURSOR_SOURCES.len(), super::CURSOR_IDS.len());
+        for (index, (source, id)) in super::CURSOR_SOURCES.iter().enumerate() {
+            assert!(!source.is_null(), "cursor {index} has no standard source");
+            assert_eq!(
+                id.0,
+                super::CURSOR_IDS[index].0,
+                "cursor {index} is mismatched"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "replaces the real System Cursors; run in a desktop session"]
+    fn the_fallback_restores_every_system_cursor() {
+        let restored = super::reinstall_standard_cursors();
+        assert_eq!(restored, super::CURSOR_SOURCES.len());
     }
 
     #[test]
