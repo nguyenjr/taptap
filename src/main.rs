@@ -18,11 +18,14 @@ use hand_art::{glove_markup, HandArtParams, HandStyle, HAND_STYLES};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use overlay_state::{OverlayState, OverlayStateSnapshot, SnapshotCache};
 use physics_render::{PokeAnimator, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y};
-use platform::{Effect, Event, Hotkey, MenuAction, NotifyKind, Platform, HOTKEYS, HOTKEY_IDS};
+use platform::{
+    Effect, Event, Hotkey, HotkeyBinding, MenuAction, NotifyKind, Platform, HOTKEYS,
+    HOTKEYS_REGISTRY, HOTKEY_IDS,
+};
 use resvg::usvg::{Options, Tree};
 use settings::{
     format_hotkey_spec, format_modifiers, modifier_flag_for_key, HotkeyMap, HotkeySpec, Modifiers,
-    Settings, SoundPreset, MODIFIER_KEYS,
+    Settings, SoundPreset, CLICK_SOUNDS, MODIFIER_KEYS,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -334,12 +337,6 @@ impl HookContext {
     }
 }
 
-struct HotkeyBinding {
-    hotkey: Hotkey,
-    label: &'static str,
-    menu_label: &'static str,
-}
-
 impl HotkeyBinding {
     fn display_label(&self, map: HotkeyMap) -> String {
         fill_hotkey_template(self.label, map, self.hotkey)
@@ -368,34 +365,6 @@ fn conflict_warning_text(map: HotkeyMap, other: Hotkey) -> String {
     let label = hotkey_binding(other).display_label(map);
     format!("Already assigned to {label}. Choose another combination.")
 }
-
-const HOTKEY_BINDINGS: [HotkeyBinding; 5] = [
-    HotkeyBinding {
-        hotkey: Hotkey::ToggleActive,
-        label: "Active ({})",
-        menu_label: "Active ({})",
-    },
-    HotkeyBinding {
-        hotkey: Hotkey::TogglePresentation,
-        label: "Presentation Mode ({})",
-        menu_label: "Presentation Mode ({})",
-    },
-    HotkeyBinding {
-        hotkey: Hotkey::Quit,
-        label: "Quit ({})",
-        menu_label: "Quit ({})",
-    },
-    HotkeyBinding {
-        hotkey: Hotkey::ScaleUp,
-        label: "Increase Size ({})",
-        menu_label: "Increase Size (+10%) [{}]",
-    },
-    HotkeyBinding {
-        hotkey: Hotkey::ScaleDown,
-        label: "Decrease Size ({})",
-        menu_label: "Decrease Size (-10%) [{}]",
-    },
-];
 
 fn cursor_hiding_enabled() -> bool {
     !cfg!(debug_assertions) || std::env::var_os("TAPTAP_NO_HIDE_CURSOR").is_none()
@@ -627,7 +596,7 @@ fn status_text(hotkeys: HotkeyMap) -> String {
 }
 
 fn hotkey_binding(hotkey: Hotkey) -> &'static HotkeyBinding {
-    HOTKEY_BINDINGS
+    HOTKEYS_REGISTRY
         .iter()
         .find(|binding| binding.hotkey == hotkey)
         .expect("every hotkey has a binding")
@@ -660,6 +629,7 @@ impl MenuBinding {
         match self.action {
             MenuAction::SetHand(style) => style.binding().label.to_string(),
             MenuAction::SetTapEffect(effect) => effect.binding().label.to_string(),
+            MenuAction::SetSound(preset) => preset.binding().label.to_string(),
             _ => self.label.expect("menu item has a label").to_string(),
         }
     }
@@ -748,46 +718,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             checked: false,
         },
         MenuBinding {
-            id: "sound-wood",
-            label: Some("Wood Knock"),
-            hotkey: None,
-            action: MenuAction::SetSound(SoundPreset::Wood),
-            group: MenuGroup::ClickSound,
-            checked: true,
-        },
-        MenuBinding {
-            id: "sound-click",
-            label: Some("Click"),
-            hotkey: None,
-            action: MenuAction::SetSound(SoundPreset::Click),
-            group: MenuGroup::ClickSound,
-            checked: false,
-        },
-        MenuBinding {
-            id: "sound-bell",
-            label: Some("Bell"),
-            hotkey: None,
-            action: MenuAction::SetSound(SoundPreset::Bell),
-            group: MenuGroup::ClickSound,
-            checked: false,
-        },
-        MenuBinding {
-            id: "sound-pop",
-            label: Some("Pop"),
-            hotkey: None,
-            action: MenuAction::SetSound(SoundPreset::Pop),
-            group: MenuGroup::ClickSound,
-            checked: false,
-        },
-        MenuBinding {
-            id: "sound-jingle",
-            label: Some("Jingle Bell"),
-            hotkey: None,
-            action: MenuAction::SetSound(SoundPreset::JingleBell),
-            group: MenuGroup::ClickSound,
-            checked: false,
-        },
-        MenuBinding {
             id: "volume-0",
             label: Some("Off"),
             hotkey: None,
@@ -850,6 +780,18 @@ fn menu_bindings() -> Vec<MenuBinding> {
             action: MenuAction::SetTapEffect(tap_effect),
             group: MenuGroup::TapEffect,
             checked: tap_effect == TapEffect::default(),
+        });
+    }
+
+    for (index, sound) in CLICK_SOUNDS.iter().enumerate() {
+        let preset = SoundPreset::from_index(index).expect("menu row comes from the registry");
+        bindings.push(MenuBinding {
+            id: sound.menu_id,
+            label: None,
+            hotkey: None,
+            action: MenuAction::SetSound(preset),
+            group: MenuGroup::ClickSound,
+            checked: preset == SoundPreset::default(),
         });
     }
     bindings
@@ -1370,7 +1312,7 @@ enum SettingsIntent {
 
 fn hotkey_index(id: usize) -> Option<usize> {
     id.checked_sub(ID_HOTKEY_BASE)
-        .filter(|index| *index < HOTKEY_BINDINGS.len())
+        .filter(|index| *index < HOTKEYS_REGISTRY.len())
 }
 
 /// True while a trackbar thumb moves: these notifications only preview.
@@ -1687,18 +1629,13 @@ impl SettingsDialog {
                 24,
                 ID_SOUND_COMBO,
             );
-            let sound_labels: Vec<String> = menu_bindings()
-                .into_iter()
-                .filter(|binding| binding.group == MenuGroup::ClickSound)
-                .map(|binding| binding.label().to_string())
-                .collect();
-            for label in &sound_labels {
-                let text = wide_text(label);
+            for sound in CLICK_SOUNDS {
+                let label = wide_text(sound.label);
                 SendMessageW(
                     sound_combo,
                     CB_ADDSTRING,
                     WPARAM(0),
-                    LPARAM(text.as_ptr() as isize),
+                    LPARAM(label.as_ptr() as isize),
                 );
             }
             child(
@@ -1743,7 +1680,7 @@ impl SettingsDialog {
                 0,
             );
             let mut hotkey_items = Vec::new();
-            for (index, binding) in HOTKEY_BINDINGS.iter().enumerate() {
+            for (index, binding) in HOTKEYS_REGISTRY.iter().enumerate() {
                 child(
                     w!("Static"),
                     binding.plain_label(),
@@ -1840,7 +1777,7 @@ impl SettingsDialog {
     fn hotkey_control(&self, id: usize) -> Option<(Hotkey, HWND)> {
         let index = hotkey_index(id)?;
         Some((
-            HOTKEY_BINDINGS.get(index)?.hotkey,
+            HOTKEYS_REGISTRY.get(index)?.hotkey,
             self.hotkey_items.get(index)?.1,
         ))
     }
@@ -2039,7 +1976,7 @@ impl SettingsDialog {
             SendMessageW(
                 self.sound_combo,
                 CB_SETCURSEL,
-                WPARAM(self.draft.sound.as_u8() as usize),
+                WPARAM(self.draft.sound.as_index()),
                 LPARAM(0),
             );
             SendMessageW(
@@ -2062,7 +1999,9 @@ impl SettingsDialog {
             }
             let index = SendMessageW(self.sound_combo, CB_GETCURSEL, WPARAM(0), LPARAM(0));
             if index.0 >= 0 {
-                self.draft.sound = SoundPreset::from_u8(index.0 as u8);
+                // The combo lists CLICK_SOUNDS in order; a stale selection falls
+                // back to the default sound rather than panicking.
+                self.draft.sound = SoundPreset::from_index(index.0 as usize).unwrap_or_default();
             }
             let index = SendMessageW(self.effect_combo, CB_GETCURSEL, WPARAM(0), LPARAM(0));
             if index.0 >= 0 {
@@ -2833,7 +2772,7 @@ fn menu_action(event: &MenuEvent) -> Option<MenuAction> {
 fn register_hotkeys(map: HotkeyMap) -> Vec<String> {
     let mut failures = Vec::new();
     unsafe {
-        for binding in HOTKEY_BINDINGS {
+        for binding in HOTKEYS_REGISTRY {
             let id = HOTKEY_IDS[binding.hotkey.index()];
             let _ = UnregisterHotKey(None, id);
             let spec = map.spec(binding.hotkey);
@@ -3470,6 +3409,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{hotkey_fields, MOD_ALT, MOD_CONTROL};
     use std::thread;
     use std::time::Duration;
     use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -3628,7 +3568,7 @@ mod tests {
             SettingsIntent::CancelCapture
         );
         assert_eq!(
-            settings_intent(ID_HOTKEY_BASE + HOTKEY_BINDINGS.len(), BN_CLICKED as usize),
+            settings_intent(ID_HOTKEY_BASE + HOTKEYS_REGISTRY.len(), BN_CLICKED as usize),
             SettingsIntent::Ignore
         );
         assert_eq!(
@@ -3640,11 +3580,11 @@ mod tests {
     #[test]
     fn hotkey_tables_stay_parallel() {
         let defaults = HotkeyMap::default();
-        assert_eq!(HOTKEYS.len(), HOTKEY_BINDINGS.len());
+        assert_eq!(HOTKEYS.len(), HOTKEYS_REGISTRY.len());
         assert_eq!(HOTKEYS.len(), HOTKEY_IDS.len());
         assert_eq!(HOTKEYS.len(), defaults.specs.len());
 
-        for (index, binding) in HOTKEY_BINDINGS.iter().enumerate() {
+        for (index, binding) in HOTKEYS_REGISTRY.iter().enumerate() {
             assert_eq!(binding.hotkey, HOTKEYS[index]);
             assert_eq!(HOTKEY_IDS[index], index as i32 + 1);
             assert_eq!(binding.label.matches("{}").count(), 1);
@@ -3660,6 +3600,40 @@ mod tests {
             [0x50, 0x4D, 0x51, 0xBB, 0xBD]
         );
         assert!(defaults.specs.iter().all(|spec| spec.mods.bits() == 6));
+
+        // Every registry row reaches the settings file: its key is written and
+        // its value reads back for that action.
+        let mut keys: Vec<&str> = hotkey_fields().map(|(key, _)| key).collect();
+        assert_eq!(keys.len(), HOTKEYS.len());
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), HOTKEYS.len(), "duplicate hotkey field key");
+        for (index, binding) in HOTKEYS_REGISTRY.iter().enumerate() {
+            let spec = HotkeySpec::new(MOD_CONTROL | MOD_ALT, 0x41);
+            let mut hotkeys = HotkeyMap::default();
+            hotkeys.replace(binding.hotkey, spec);
+            let text = Settings {
+                hotkeys,
+                ..Default::default()
+            }
+            .serialize();
+            assert_eq!(hotkeys.spec(binding.hotkey), spec);
+            assert_eq!(defaults.specs[index], binding.default);
+            assert!(
+                text.lines()
+                    .any(|line| line == format!("{}=3:65", binding.file_key)),
+                "{} is not written for {:?}",
+                binding.file_key,
+                binding.hotkey
+            );
+            assert_eq!(
+                Settings::parse(&text).hotkeys.spec(binding.hotkey),
+                spec,
+                "{} does not read back for {:?}",
+                binding.file_key,
+                binding.hotkey
+            );
+        }
     }
 
     #[test]
@@ -3913,6 +3887,20 @@ mod tests {
                     && binding.action == action
                     && binding.id == effect.menu_id
                     && binding.label() == effect.label
+            }));
+        }
+    }
+
+    #[test]
+    fn every_sound_has_a_menu_binding() {
+        let bindings = menu_bindings();
+        for (index, sound) in CLICK_SOUNDS.iter().enumerate() {
+            let action = MenuAction::SetSound(SoundPreset::from_index(index).unwrap());
+            assert!(bindings.iter().any(|binding| {
+                binding.group == MenuGroup::ClickSound
+                    && binding.action == action
+                    && binding.id == sound.menu_id
+                    && binding.label() == sound.label
             }));
         }
     }

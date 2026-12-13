@@ -1,4 +1,4 @@
-use crate::settings::SoundPreset;
+use crate::settings::{SoundPreset, CLICK_SOUNDS};
 use rand::Rng;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 use std::io::Cursor;
@@ -6,62 +6,12 @@ use std::io::Cursor;
 pub struct AudioEngine {
     _stream: Option<OutputStream>,
     handle: Option<OutputStreamHandle>,
-    wav_data: [Vec<u8>; 5],
+    wav_data: Vec<Vec<u8>>,
 }
 
 impl AudioEngine {
     pub fn new() -> Self {
-        let wav_data = [
-            generate_wav(&SoundParams {
-                duration: 0.045,
-                base_freq: 190.0,
-                sweep_freq: 760.0,
-                pitch_decay: 140.0,
-                amplitude_decay: 95.0,
-                transient_gain: 0.4,
-                transient_decay: 600.0,
-                amplitude: 26000.0,
-                noise_gain: 0.0,
-                noise_decay: 0.0,
-            }),
-            generate_wav(&SoundParams {
-                duration: 0.022,
-                base_freq: 1500.0,
-                sweep_freq: 1500.0,
-                pitch_decay: 320.0,
-                amplitude_decay: 260.0,
-                transient_gain: 0.2,
-                transient_decay: 1400.0,
-                amplitude: 24000.0,
-                noise_gain: 0.0,
-                noise_decay: 0.0,
-            }),
-            generate_wav(&SoundParams {
-                duration: 0.22,
-                base_freq: 720.0,
-                sweep_freq: 480.0,
-                pitch_decay: 28.0,
-                amplitude_decay: 20.0,
-                transient_gain: 0.0,
-                transient_decay: 100.0,
-                amplitude: 16000.0,
-                noise_gain: 0.0,
-                noise_decay: 0.0,
-            }),
-            generate_wav(&SoundParams {
-                duration: 0.075,
-                base_freq: 90.0,
-                sweep_freq: 420.0,
-                pitch_decay: 110.0,
-                amplitude_decay: 50.0,
-                transient_gain: 0.1,
-                transient_decay: 800.0,
-                amplitude: 27000.0,
-                noise_gain: 1.0,
-                noise_decay: 190.0,
-            }),
-            encode_wav(&generate_jingle_bell_pcm()),
-        ];
+        let wav_data = build_wav_data();
 
         match OutputStream::try_default() {
             Ok((stream, handle)) => Self {
@@ -77,6 +27,10 @@ impl AudioEngine {
         }
     }
 
+    fn wav(&self, preset: SoundPreset) -> &[u8] {
+        &self.wav_data[preset.as_index()]
+    }
+
     pub fn play_poke(&self, combo_heat: f32, preset: SoundPreset, volume: u8) {
         if volume == 0 {
             return;
@@ -84,7 +38,7 @@ impl AudioEngine {
         let Some(ref handle) = self.handle else {
             return;
         };
-        let cursor = Cursor::new(self.wav_data[preset.as_u8() as usize].clone());
+        let cursor = Cursor::new(self.wav(preset).to_vec());
 
         if let Ok(source) = Decoder::new_wav(cursor) {
             let mut rng = rand::thread_rng();
@@ -98,6 +52,10 @@ impl AudioEngine {
             }
         }
     }
+}
+
+fn build_wav_data() -> Vec<Vec<u8>> {
+    CLICK_SOUNDS.iter().map(|binding| (binding.wav)()).collect()
 }
 
 struct SoundParams {
@@ -204,10 +162,99 @@ fn encode_wav(pcm: &[i16]) -> Vec<u8> {
     wav
 }
 
+pub(crate) fn wood_wav() -> Vec<u8> {
+    generate_wav(&SoundParams {
+        duration: 0.045,
+        base_freq: 190.0,
+        sweep_freq: 760.0,
+        pitch_decay: 140.0,
+        amplitude_decay: 95.0,
+        transient_gain: 0.4,
+        transient_decay: 600.0,
+        amplitude: 26000.0,
+        noise_gain: 0.0,
+        noise_decay: 0.0,
+    })
+}
+
+pub(crate) fn click_wav() -> Vec<u8> {
+    generate_wav(&SoundParams {
+        duration: 0.022,
+        base_freq: 1500.0,
+        sweep_freq: 1500.0,
+        pitch_decay: 320.0,
+        amplitude_decay: 260.0,
+        transient_gain: 0.2,
+        transient_decay: 1400.0,
+        amplitude: 24000.0,
+        noise_gain: 0.0,
+        noise_decay: 0.0,
+    })
+}
+
+pub(crate) fn bell_wav() -> Vec<u8> {
+    generate_wav(&SoundParams {
+        duration: 0.22,
+        base_freq: 720.0,
+        sweep_freq: 480.0,
+        pitch_decay: 28.0,
+        amplitude_decay: 20.0,
+        transient_gain: 0.0,
+        transient_decay: 100.0,
+        amplitude: 16000.0,
+        noise_gain: 0.0,
+        noise_decay: 0.0,
+    })
+}
+
+pub(crate) fn pop_wav() -> Vec<u8> {
+    generate_wav(&SoundParams {
+        duration: 0.075,
+        base_freq: 90.0,
+        sweep_freq: 420.0,
+        pitch_decay: 110.0,
+        amplitude_decay: 50.0,
+        transient_gain: 0.1,
+        transient_decay: 800.0,
+        amplitude: 27000.0,
+        noise_gain: 1.0,
+        noise_decay: 190.0,
+    })
+}
+
+pub(crate) fn jingle_wav() -> Vec<u8> {
+    encode_wav(&generate_jingle_bell_pcm())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{generate_jingle_bell_pcm, AudioEngine};
-    use crate::settings::SoundPreset;
+    use super::{build_wav_data, generate_jingle_bell_pcm, AudioEngine};
+    use crate::settings::{SoundPreset, CLICK_SOUNDS};
+
+    #[test]
+    fn every_sound_round_trips_id_and_index() {
+        let ids: Vec<&str> = CLICK_SOUNDS.iter().map(|binding| binding.id).collect();
+        assert_eq!(ids, vec!["wood", "click", "bell", "pop", "jingle"]);
+        for (index, binding) in CLICK_SOUNDS.iter().enumerate() {
+            let preset = SoundPreset::from_index(index).unwrap();
+            assert_eq!(preset.as_index(), index, "{}", binding.id);
+            assert_eq!(preset.binding().id, binding.id);
+            assert_eq!(SoundPreset::from_id(binding.id), Some(preset));
+        }
+        assert_eq!(SoundPreset::from_id("unknown"), None);
+        assert_eq!(SoundPreset::from_index(9), None);
+    }
+
+    #[test]
+    fn one_wav_buffer_per_sound() {
+        let wav_data = build_wav_data();
+        assert_eq!(wav_data.len(), CLICK_SOUNDS.len());
+        for (index, binding) in CLICK_SOUNDS.iter().enumerate() {
+            let wav = &wav_data[index];
+            assert_eq!(wav, &(binding.wav)(), "{}", binding.id);
+            assert!(wav.starts_with(b"RIFF"), "{} is not a WAV", binding.id);
+        }
+    }
 
     #[test]
     fn jingle_bell_has_two_strikes() {
@@ -223,13 +270,10 @@ mod tests {
     #[ignore = "opens OS audio output stream"]
     fn play_poke_accepts_every_preset() {
         let engine = AudioEngine::new();
-        for preset in [
-            SoundPreset::Wood,
-            SoundPreset::Click,
-            SoundPreset::Bell,
-            SoundPreset::Pop,
-            SoundPreset::JingleBell,
-        ] {
+        for preset in CLICK_SOUNDS
+            .iter()
+            .map(|binding| SoundPreset::from_id(binding.id).unwrap())
+        {
             engine.play_poke(4.0, preset, 50);
         }
     }

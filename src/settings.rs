@@ -1,5 +1,5 @@
 use crate::hand_art::HandStyle;
-use crate::platform::{Hotkey, HOTKEYS};
+use crate::platform::{Hotkey, HOTKEYS, HOTKEYS_REGISTRY};
 use crate::tap_effect::TapEffect;
 use std::fs;
 use std::io;
@@ -81,21 +81,16 @@ impl HotkeySpec {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HotkeyMap {
-    pub specs: [HotkeySpec; 5],
+    pub specs: [HotkeySpec; HOTKEYS.len()],
 }
 
 impl Default for HotkeyMap {
     fn default() -> Self {
-        let mods = MOD_CONTROL | MOD_SHIFT;
-        Self {
-            specs: [
-                HotkeySpec::new(mods, 0x50),
-                HotkeySpec::new(mods, 0x4D),
-                HotkeySpec::new(mods, 0x51),
-                HotkeySpec::new(mods, 0xBB),
-                HotkeySpec::new(mods, 0xBD),
-            ],
+        let mut specs = [HotkeySpec::new(0, 0); HOTKEYS.len()];
+        for (index, spec) in specs.iter_mut().enumerate() {
+            *spec = HOTKEYS_REGISTRY[index].default;
         }
+        Self { specs }
     }
 }
 
@@ -179,36 +174,82 @@ pub fn format_hotkey_spec(spec: HotkeySpec) -> String {
     format!("{}{}", format_modifiers(spec.mods), key_name(spec.vk))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SoundPreset {
-    Wood,
-    Click,
-    Bell,
-    Pop,
-    JingleBell,
-}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SoundPreset(u8);
 
 impl SoundPreset {
-    pub fn as_u8(self) -> u8 {
-        match self {
-            Self::Wood => 0,
-            Self::Click => 1,
-            Self::Bell => 2,
-            Self::Pop => 3,
-            Self::JingleBell => 4,
-        }
+    /// A Click Sound by its position in [`CLICK_SOUNDS`].
+    ///
+    /// Callers take the index from the registry itself (menu rows, combo-box
+    /// items, WAV buffers). An index outside the registry means the caller and
+    /// the registry disagree, so it is `None` instead of silently playing
+    /// Wood; only the Settings window turns a stale combo-box selection back
+    /// into the default sound, deliberately.
+    pub fn from_index(index: usize) -> Option<Self> {
+        (index < CLICK_SOUNDS.len()).then_some(Self(index as u8))
     }
 
-    pub fn from_u8(value: u8) -> Self {
-        match value {
-            1 => Self::Click,
-            2 => Self::Bell,
-            3 => Self::Pop,
-            4 => Self::JingleBell,
-            _ => Self::Wood,
-        }
+    /// A Click Sound by its settings-file id. An unknown id is `None`; the
+    /// settings parser keeps the current value for it.
+    pub fn from_id(id: &str) -> Option<Self> {
+        CLICK_SOUNDS
+            .iter()
+            .position(|binding| binding.id == id)
+            .and_then(Self::from_index)
+    }
+
+    /// The registry index. A preset is only built from a registry row or a
+    /// checked index, so it is always in range.
+    pub fn as_index(self) -> usize {
+        debug_assert!((self.0 as usize) < CLICK_SOUNDS.len());
+        self.0 as usize
+    }
+
+    pub fn binding(self) -> &'static ClickSoundBinding {
+        &CLICK_SOUNDS[self.as_index()]
     }
 }
+
+pub struct ClickSoundBinding {
+    pub id: &'static str,
+    pub menu_id: &'static str,
+    pub label: &'static str,
+    pub wav: fn() -> Vec<u8>,
+}
+
+/// Append-only: the first row is the default Click Sound (`SoundPreset::default`).
+pub const CLICK_SOUNDS: &[ClickSoundBinding] = &[
+    ClickSoundBinding {
+        id: "wood",
+        menu_id: "sound-wood",
+        label: "Wood Knock",
+        wav: crate::audio::wood_wav,
+    },
+    ClickSoundBinding {
+        id: "click",
+        menu_id: "sound-click",
+        label: "Click",
+        wav: crate::audio::click_wav,
+    },
+    ClickSoundBinding {
+        id: "bell",
+        menu_id: "sound-bell",
+        label: "Bell",
+        wav: crate::audio::bell_wav,
+    },
+    ClickSoundBinding {
+        id: "pop",
+        menu_id: "sound-pop",
+        label: "Pop",
+        wav: crate::audio::pop_wav,
+    },
+    ClickSoundBinding {
+        id: "jingle",
+        menu_id: "sound-jingle",
+        label: "Jingle Bell",
+        wav: crate::audio::jingle_wav,
+    },
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -226,7 +267,7 @@ impl Default for Settings {
             scale_pct: 100,
             hand_style: HandStyle::default(),
             tap_effect: TapEffect::default(),
-            sound: SoundPreset::Wood,
+            sound: SoundPreset::default(),
             volume: 100,
             hotkeys: HotkeyMap::default(),
         }
@@ -270,25 +311,13 @@ fn format_tap_effect(settings: &Settings) -> String {
 }
 
 fn parse_sound(value: &str, settings: &mut Settings) {
-    settings.sound = match value.trim().to_ascii_lowercase().as_str() {
-        "click" => SoundPreset::Click,
-        "bell" => SoundPreset::Bell,
-        "pop" => SoundPreset::Pop,
-        "jingle" => SoundPreset::JingleBell,
-        "wood" => SoundPreset::Wood,
-        _ => return,
-    };
+    if let Some(preset) = SoundPreset::from_id(&value.trim().to_ascii_lowercase()) {
+        settings.sound = preset;
+    }
 }
 
 fn format_sound(settings: &Settings) -> String {
-    match settings.sound {
-        SoundPreset::Wood => "wood",
-        SoundPreset::Click => "click",
-        SoundPreset::Bell => "bell",
-        SoundPreset::Pop => "pop",
-        SoundPreset::JingleBell => "jingle",
-    }
-    .to_string()
+    settings.sound.binding().id.to_string()
 }
 
 fn parse_volume(value: &str, settings: &mut Settings) {
@@ -384,13 +413,11 @@ fn format_hotkey_field(settings: &Settings, hotkey: Hotkey) -> String {
     format!("{}:{}", spec.mods.bits(), spec.vk)
 }
 
-const HOTKEY_FIELDS: &[(&str, Hotkey)] = &[
-    ("hotkey_toggle_active", Hotkey::ToggleActive),
-    ("hotkey_toggle_presentation", Hotkey::TogglePresentation),
-    ("hotkey_scale_up", Hotkey::ScaleUp),
-    ("hotkey_scale_down", Hotkey::ScaleDown),
-    ("hotkey_quit", Hotkey::Quit),
-];
+pub(crate) fn hotkey_fields() -> impl Iterator<Item = (&'static str, Hotkey)> {
+    HOTKEYS_REGISTRY
+        .iter()
+        .map(|binding| (binding.file_key, binding.hotkey))
+}
 
 const FIELDS: &[Field] = &[
     Field {
@@ -476,7 +503,7 @@ impl Settings {
         }
     }
 
-    fn parse(text: &str) -> Self {
+    pub(crate) fn parse(text: &str) -> Self {
         let mut settings = Self::default();
         let mut hotkey_requests = Vec::new();
         for line in text.lines() {
@@ -490,10 +517,9 @@ impl Settings {
             let key = key.trim();
             if let Some(field) = FIELDS.iter().find(|field| field.key == key) {
                 (field.parse)(value, &mut settings);
-            } else if let Some((_, hotkey)) = HOTKEY_FIELDS.iter().find(|(field, _)| *field == key)
-            {
+            } else if let Some((_, hotkey)) = hotkey_fields().find(|(field, _)| *field == key) {
                 if let Some(spec) = parse_hotkey(value) {
-                    hotkey_requests.push((*hotkey, spec));
+                    hotkey_requests.push((hotkey, spec));
                 }
             }
         }
@@ -501,7 +527,7 @@ impl Settings {
         settings
     }
 
-    fn serialize(&self) -> String {
+    pub(crate) fn serialize(&self) -> String {
         let mut text = String::new();
         for field in FIELDS {
             text.push_str(field.key);
@@ -509,10 +535,10 @@ impl Settings {
             text.push_str(&(field.format)(self));
             text.push('\n');
         }
-        for (key, hotkey) in HOTKEY_FIELDS {
+        for (key, hotkey) in hotkey_fields() {
             text.push_str(key);
             text.push('=');
-            text.push_str(&format_hotkey_field(self, *hotkey));
+            text.push_str(&format_hotkey_field(self, hotkey));
             text.push('\n');
         }
         text
@@ -523,7 +549,7 @@ impl Settings {
 mod tests {
     use super::{
         format_hotkey_spec, is_reserved_key, key_name, HotkeyMap, HotkeySpec, Settings,
-        SoundPreset, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN,
+        SoundPreset, CLICK_SOUNDS, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN,
     };
     use crate::hand_art::HandStyle;
     use crate::platform::Hotkey;
@@ -698,7 +724,7 @@ mod tests {
         let settings = Settings {
             scale_pct: 175,
             hand_style: HandStyle::GINGERBREAD,
-            sound: SoundPreset::Bell,
+            sound: SoundPreset::from_id("bell").unwrap(),
             volume: 25,
             ..Default::default()
         };
@@ -719,7 +745,7 @@ mod tests {
         .unwrap();
         let settings = Settings {
             scale_pct: 135,
-            sound: SoundPreset::Pop,
+            sound: SoundPreset::from_id("pop").unwrap(),
             volume: 0,
             ..Default::default()
         };
@@ -777,7 +803,7 @@ mod tests {
         assert_eq!(
             Settings::load_from(&file).unwrap(),
             Settings {
-                sound: SoundPreset::Bell,
+                sound: SoundPreset::from_id("bell").unwrap(),
                 volume: 100,
                 ..Default::default()
             }
@@ -786,8 +812,8 @@ mod tests {
         assert_eq!(Settings::load_from(&file).unwrap(), Settings::default());
         fs::write(&file, "sound=unknown\nvolume=abc\n").unwrap();
         assert_eq!(Settings::load_from(&file).unwrap(), Settings::default());
-        assert_eq!(SoundPreset::from_u8(3), SoundPreset::Pop);
-        assert_eq!(SoundPreset::Wood.as_u8(), 0);
+        assert_eq!(SoundPreset::from_index(3), SoundPreset::from_id("pop"));
+        assert_eq!(SoundPreset::from_index(0).unwrap().as_index(), 0);
     }
 
     #[test]
@@ -803,11 +829,11 @@ mod tests {
         let settings = Settings::load_from(&file).unwrap();
         assert_eq!(settings.hand_style, HandStyle::GINGERBREAD);
         assert_eq!(settings.tap_effect, TapEffect::WINTER);
-        assert_eq!(settings.sound, SoundPreset::JingleBell);
+        assert_eq!(settings.sound, SoundPreset::from_id("jingle").unwrap());
         settings.save_to(&file).unwrap();
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
-            "scale_pct=100\nhand_style=gingerbread\ntap_effect=winter\nsound=jingle\nvolume=100\nhotkey_toggle_active=6:80\nhotkey_toggle_presentation=6:77\nhotkey_scale_up=6:187\nhotkey_scale_down=6:189\nhotkey_quit=6:81\n"
+            "scale_pct=100\nhand_style=gingerbread\ntap_effect=winter\nsound=jingle\nvolume=100\nhotkey_toggle_active=6:80\nhotkey_toggle_presentation=6:77\nhotkey_quit=6:81\nhotkey_scale_up=6:187\nhotkey_scale_down=6:189\n"
         );
         fs::write(&file, "tap_effect=Winter\n").unwrap();
         assert_eq!(
@@ -816,7 +842,22 @@ mod tests {
         );
         fs::write(&file, "hand_style=unknown\ntap_effect=unknown\n").unwrap();
         assert_eq!(Settings::load_from(&file).unwrap(), Settings::default());
-        assert_eq!(SoundPreset::from_u8(4), SoundPreset::JingleBell);
+        assert_eq!(SoundPreset::from_index(4), SoundPreset::from_id("jingle"));
+    }
+
+    #[test]
+    fn an_out_of_range_sound_index_is_rejected_not_defaulted() {
+        assert_eq!(SoundPreset::from_index(CLICK_SOUNDS.len()), None);
+        assert_eq!(SoundPreset::from_index(255), None);
+        assert_eq!(SoundPreset::from_id("unknown"), None);
+    }
+
+    #[test]
+    fn click_sound_menu_ids_are_unique() {
+        let mut menu_ids: Vec<&str> = CLICK_SOUNDS.iter().map(|binding| binding.menu_id).collect();
+        menu_ids.sort_unstable();
+        menu_ids.dedup();
+        assert_eq!(menu_ids.len(), CLICK_SOUNDS.len());
     }
 
     #[test]
