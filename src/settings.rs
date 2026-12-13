@@ -1,5 +1,5 @@
 use crate::hand_art::HandStyle;
-use crate::platform::{Hotkey, HOTKEYS};
+use crate::platform::{Hotkey, HOTKEYS, HOTKEYS_REGISTRY};
 use crate::tap_effect::TapEffect;
 use std::fs;
 use std::io;
@@ -81,21 +81,16 @@ impl HotkeySpec {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HotkeyMap {
-    pub specs: [HotkeySpec; 5],
+    pub specs: [HotkeySpec; HOTKEYS.len()],
 }
 
 impl Default for HotkeyMap {
     fn default() -> Self {
-        let mods = MOD_CONTROL | MOD_SHIFT;
-        Self {
-            specs: [
-                HotkeySpec::new(mods, 0x50),
-                HotkeySpec::new(mods, 0x4D),
-                HotkeySpec::new(mods, 0x51),
-                HotkeySpec::new(mods, 0xBB),
-                HotkeySpec::new(mods, 0xBD),
-            ],
+        let mut specs = [HotkeySpec::new(0, 0); HOTKEYS.len()];
+        for (index, spec) in specs.iter_mut().enumerate() {
+            *spec = HOTKEYS_REGISTRY[index].default;
         }
+        Self { specs }
     }
 }
 
@@ -427,13 +422,11 @@ fn format_hotkey_field(settings: &Settings, hotkey: Hotkey) -> String {
     format!("{}:{}", spec.mods.bits(), spec.vk)
 }
 
-const HOTKEY_FIELDS: &[(&str, Hotkey)] = &[
-    ("hotkey_toggle_active", Hotkey::ToggleActive),
-    ("hotkey_toggle_presentation", Hotkey::TogglePresentation),
-    ("hotkey_scale_up", Hotkey::ScaleUp),
-    ("hotkey_scale_down", Hotkey::ScaleDown),
-    ("hotkey_quit", Hotkey::Quit),
-];
+pub fn hotkey_fields() -> impl Iterator<Item = (&'static str, Hotkey)> {
+    HOTKEYS_REGISTRY
+        .iter()
+        .map(|binding| (binding.file_key, binding.hotkey))
+}
 
 const FIELDS: &[Field] = &[
     Field {
@@ -519,7 +512,7 @@ impl Settings {
         }
     }
 
-    fn parse(text: &str) -> Self {
+    pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
         let mut hotkey_requests = Vec::new();
         for line in text.lines() {
@@ -533,10 +526,9 @@ impl Settings {
             let key = key.trim();
             if let Some(field) = FIELDS.iter().find(|field| field.key == key) {
                 (field.parse)(value, &mut settings);
-            } else if let Some((_, hotkey)) = HOTKEY_FIELDS.iter().find(|(field, _)| *field == key)
-            {
+            } else if let Some((_, hotkey)) = hotkey_fields().find(|(field, _)| *field == key) {
                 if let Some(spec) = parse_hotkey(value) {
-                    hotkey_requests.push((*hotkey, spec));
+                    hotkey_requests.push((hotkey, spec));
                 }
             }
         }
@@ -544,7 +536,7 @@ impl Settings {
         settings
     }
 
-    fn serialize(&self) -> String {
+    pub fn serialize(&self) -> String {
         let mut text = String::new();
         for field in FIELDS {
             text.push_str(field.key);
@@ -552,10 +544,10 @@ impl Settings {
             text.push_str(&(field.format)(self));
             text.push('\n');
         }
-        for (key, hotkey) in HOTKEY_FIELDS {
+        for (key, hotkey) in hotkey_fields() {
             text.push_str(key);
             text.push('=');
-            text.push_str(&format_hotkey_field(self, *hotkey));
+            text.push_str(&format_hotkey_field(self, hotkey));
             text.push('\n');
         }
         text
@@ -850,7 +842,7 @@ mod tests {
         settings.save_to(&file).unwrap();
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
-            "scale_pct=100\nhand_style=gingerbread\ntap_effect=winter\nsound=jingle\nvolume=100\nhotkey_toggle_active=6:80\nhotkey_toggle_presentation=6:77\nhotkey_scale_up=6:187\nhotkey_scale_down=6:189\nhotkey_quit=6:81\n"
+            "scale_pct=100\nhand_style=gingerbread\ntap_effect=winter\nsound=jingle\nvolume=100\nhotkey_toggle_active=6:80\nhotkey_toggle_presentation=6:77\nhotkey_quit=6:81\nhotkey_scale_up=6:187\nhotkey_scale_down=6:189\n"
         );
         fs::write(&file, "tap_effect=Winter\n").unwrap();
         assert_eq!(
