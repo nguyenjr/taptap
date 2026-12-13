@@ -8,6 +8,7 @@ const CUFF_SQUIGGLE: &str = "M 86 174 Q 93 165, 100 174 T 114 174 T 128 174 T 14
 pub struct HandStyle(u8);
 
 impl HandStyle {
+    #[cfg(test)]
     pub const CLASSIC: Self = Self(0);
     #[cfg(test)]
     pub const GINGERBREAD: Self = Self(1);
