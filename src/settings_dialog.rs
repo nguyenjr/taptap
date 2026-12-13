@@ -1142,12 +1142,14 @@ impl Drop for SettingsDialog {
 mod tests {
     use super::*;
     use crate::settings::MOD_CONTROL;
-    use crate::{
-        CreateCompatibleDC, CreateDIBSection, DeleteDC, GetModuleHandleW, BITMAPINFO,
-        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HANDLE,
-    };
     use std::thread;
     use std::time::Duration;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        DIB_RGB_COLORS,
+    };
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 
     #[test]
     pub(crate) fn parse_percentage_trims_clamps_and_rejects_invalid_text() {
