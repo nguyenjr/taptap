@@ -152,6 +152,13 @@ fn reassert_topmost(hwnd: HWND) {
     }
 }
 
+/// Re-asserts topmost and records when it happened, so the next re-assert is
+/// due one `TOPMOST_PERIOD` later.
+fn assert_topmost(hwnd: HWND, last_topmost: &mut Option<Instant>, now: Instant) {
+    *last_topmost = Some(now);
+    reassert_topmost(hwnd);
+}
+
 /// What the render loop should do next.
 #[derive(Debug, PartialEq, Eq)]
 enum FrameDecision {
@@ -2146,17 +2153,23 @@ impl Drop for SettingsDialog {
     }
 }
 
-/// Frame durations collected while `TAPTAP_PROFILE` is set.
+/// Frame costs and wall intervals collected while `TAPTAP_PROFILE` is set.
 #[derive(Default)]
 struct FrameProfiler {
+    /// Render plus present time of each painted frame, in milliseconds.
     frames: Vec<f32>,
+    /// Wall time between consecutive painted frames, in milliseconds.
+    intervals: Vec<f32>,
 }
 
 impl FrameProfiler {
     const SUMMARY_EVERY: usize = 600;
 
-    fn record(&mut self, dt: f32) {
+    fn record(&mut self, dt: f32, interval: Option<f32>) {
         self.frames.push(dt * 1000.0);
+        if let Some(interval) = interval {
+            self.intervals.push(interval * 1000.0);
+        }
     }
 
     fn should_summarize(&self) -> bool {
@@ -2165,14 +2178,24 @@ impl FrameProfiler {
 
     /// Drains the samples and returns the summary line for the log.
     fn summarize(&mut self) -> String {
-        let line = frame_summary(&self.frames);
+        let line = frame_summary(&self.frames, &self.intervals);
         self.frames.clear();
+        self.intervals.clear();
         line
+    }
+
+    /// Drains a partial batch, if any, so short runs and shutdown still log
+    /// a summary; returns the line to write, if there was anything pending.
+    fn flush(&mut self) -> Option<String> {
+        (!self.frames.is_empty()).then(|| self.summarize())
     }
 }
 
-/// Summarizes frame durations in milliseconds: count, mean, p95, max, achieved fps.
-fn frame_summary(frames: &[f32]) -> String {
+/// Summarizes frame costs in milliseconds - count, mean, p95, max - plus the
+/// achieved fps from the mean wall interval between painted frames. The frame
+/// cost mean alone would only be a capacity ceiling: an idle wait between
+/// frames does not make each frame cheaper.
+fn frame_summary(frames: &[f32], intervals: &[f32]) -> String {
     if frames.is_empty() {
         return "frames=0".to_string();
     }
@@ -2182,8 +2205,20 @@ fn frame_summary(frames: &[f32]) -> String {
     let mean = sorted.iter().sum::<f32>() / count as f32;
     let p95 = sorted[((count as f32 * 0.95) as usize).min(count - 1)];
     let max = sorted[count - 1];
-    let fps = if mean > 0.0 { 1000.0 / mean } else { 0.0 };
-    format!("frames={count} avg={mean:.2}ms p95={p95:.2}ms max={max:.2}ms fps={fps:.1}")
+    let (interval, fps) = if intervals.is_empty() {
+        ("n/a".to_string(), "n/a".to_string())
+    } else {
+        let interval = intervals.iter().sum::<f32>() / intervals.len() as f32;
+        let fps = if interval > 0.0 {
+            1000.0 / interval
+        } else {
+            0.0
+        };
+        (format!("{interval:.2}ms"), format!("{fps:.1}"))
+    };
+    format!(
+        "frames={count} avg={mean:.2}ms p95={p95:.2}ms max={max:.2}ms interval={interval} fps={fps}"
+    )
 }
 
 fn profile_enabled() -> bool {
@@ -2318,6 +2353,7 @@ fn run_render_thread(
 
         let mut last_tick = Instant::now();
         let mut profiler = profile_enabled().then(FrameProfiler::default);
+        let mut last_paint: Option<Instant> = None;
         let mut painted = false;
         let mut last_position = (i32::MIN, i32::MIN);
         let mut last_present_position: Option<(i32, i32)> = None;
@@ -2365,8 +2401,7 @@ fn run_render_thread(
             // Topmost on input happens at once, even when the paint is paced;
             // otherwise it is re-asserted at most once per second while active.
             if snapshot.active && force_topmost {
-                last_topmost = Some(now);
-                reassert_topmost(hwnd);
+                assert_topmost(hwnd, &mut last_topmost, now);
             }
 
             match frame_decision(snapshot.active, animating, changed, painted) {
@@ -2378,14 +2413,19 @@ fn run_render_thread(
                     // bounded by the remaining topmost period so the re-assert
                     // still happens while blocked.
                     summarize_profile(&mut profiler);
+                    // The loop is about to block: flush a partial batch so a
+                    // short run still logs a summary, and drop the interval
+                    // baseline so the next summary measures consecutive
+                    // painted frames rather than the idle gap.
+                    flush_profile(&mut profiler);
+                    last_paint = None;
                     let since_topmost = last_topmost.map(|at| now.saturating_duration_since(at));
                     let timeout = blocking_timeout(snapshot.active, since_topmost);
                     let signaled = ctx.wait_for_wake(timeout.as_millis() as u32);
                     // A timed-out wait while active means the topmost period
                     // elapsed during it: re-assert it now.
                     if !signaled && snapshot.active {
-                        last_topmost = Some(Instant::now());
-                        reassert_topmost(hwnd);
+                        assert_topmost(hwnd, &mut last_topmost, Instant::now());
                     }
                     // Reset the animation clock so the next step uses a
                     // sensible dt, however long the wait was.
@@ -2398,8 +2438,7 @@ fn run_render_thread(
             // At most once per second while painting.
             let topmost_due = last_topmost.is_none_or(|since| since.elapsed() >= TOPMOST_PERIOD);
             if topmost_due {
-                last_topmost = Some(now);
-                reassert_topmost(hwnd);
+                assert_topmost(hwnd, &mut last_topmost, now);
             }
 
             // A frame is due. Advance the animation to now, then draw it.
@@ -2472,9 +2511,13 @@ fn run_render_thread(
             if let Some(profiler) = &mut profiler {
                 // The frame's own cost: render plus present, not the loop
                 // interval (which would include the wait between frames).
-                profiler.record(frame_start.elapsed().as_secs_f32());
+                let interval =
+                    last_paint.map(|at| frame_start.saturating_duration_since(at).as_secs_f32());
+                profiler.record(frame_start.elapsed().as_secs_f32(), interval);
             }
+            last_paint = Some(frame_start);
         }
+        flush_profile(&mut profiler);
     }
     drop(resources);
 }
@@ -2484,6 +2527,15 @@ fn summarize_profile(profiler: &mut Option<FrameProfiler>) {
     if let Some(profiler) = profiler {
         if profiler.should_summarize() {
             let line = profiler.summarize();
+            write_profile_summary(&line);
+        }
+    }
+}
+
+/// Writes a summary for a partial profiler batch, if any samples are pending.
+fn flush_profile(profiler: &mut Option<FrameProfiler>) {
+    if let Some(profiler) = profiler {
+        if let Some(line) = profiler.flush() {
             write_profile_summary(&line);
         }
     }
@@ -3560,11 +3612,13 @@ mod tests {
     }
 
     #[test]
-    fn frame_summary_reports_mean_p95_max_and_fps() {
-        let line = frame_summary(&[10.0, 20.0, 30.0, 40.0]);
+    fn frame_summary_reports_mean_p95_max_and_achieved_fps() {
+        // Frame cost and wall interval differ: 25 ms average cost is a
+        // capacity of 40 fps, but frames 40 ms apart are achieved at 25 fps.
+        let line = frame_summary(&[10.0, 20.0, 30.0, 40.0], &[40.0, 40.0, 40.0]);
         assert_eq!(
             line,
-            "frames=4 avg=25.00ms p95=40.00ms max=40.00ms fps=40.0"
+            "frames=4 avg=25.00ms p95=40.00ms max=40.00ms interval=40.00ms fps=25.0"
         );
     }
 
@@ -3572,17 +3626,18 @@ mod tests {
     fn frame_summary_of_ninety_five_percent_picks_the_high_sample() {
         let mut frames: Vec<f32> = (1..=100).map(|n| n as f32).collect();
         frames.reverse();
-        let line = frame_summary(&frames);
+        let line = frame_summary(&frames, &[16.0]);
         assert!(line.contains("p95=96.00ms"), "{line}");
         assert!(line.contains("max=100.00ms"), "{line}");
     }
 
     #[test]
     fn frame_summary_handles_empty_and_single_samples() {
-        assert_eq!(frame_summary(&[]), "frames=0");
+        assert_eq!(frame_summary(&[], &[]), "frames=0");
+        // A single painted frame has no interval yet, so no achieved fps.
         assert_eq!(
-            frame_summary(&[16.0]),
-            "frames=1 avg=16.00ms p95=16.00ms max=16.00ms fps=62.5"
+            frame_summary(&[16.0], &[]),
+            "frames=1 avg=16.00ms p95=16.00ms max=16.00ms interval=n/a fps=n/a"
         );
     }
 
@@ -3590,13 +3645,26 @@ mod tests {
     fn profiler_summarizes_only_after_a_full_batch() {
         let mut profiler = FrameProfiler::default();
         for _ in 0..FrameProfiler::SUMMARY_EVERY - 1 {
-            profiler.record(0.008);
+            profiler.record(0.008, Some(0.016));
         }
         assert!(!profiler.should_summarize());
-        profiler.record(0.008);
+        profiler.record(0.008, Some(0.016));
         assert!(profiler.should_summarize());
-        assert!(profiler.summarize().starts_with("frames=600"));
+        let line = profiler.summarize();
+        assert!(line.starts_with("frames=600"), "{line}");
+        assert!(line.contains("fps=62.5"), "{line}");
         assert!(!profiler.should_summarize(), "summarize drains the samples");
+    }
+
+    #[test]
+    fn flush_reports_a_partial_batch_once() {
+        let mut profiler = FrameProfiler::default();
+        assert_eq!(profiler.flush(), None, "nothing pending, nothing written");
+        profiler.record(0.008, None);
+        let line = profiler.flush().expect("a partial batch is flushed");
+        assert!(line.starts_with("frames=1"), "{line}");
+        assert!(line.contains("fps=n/a"), "{line}");
+        assert_eq!(profiler.flush(), None, "flush drains the samples");
     }
 
     #[test]
@@ -3633,7 +3701,7 @@ mod tests {
     }
 
     #[test]
-    fn a_settled_scene_waits_with_the_backstop_timeout() {
+    fn a_settled_scene_waits_but_the_first_frame_paints() {
         assert_eq!(
             frame_decision(true, false, false, true),
             FrameDecision::WaitForWake

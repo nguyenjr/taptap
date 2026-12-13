@@ -81,11 +81,11 @@ impl OverlayState {
     }
 
     /// The Active flag without taking the mutex; for the mouse hook.
-    pub fn active(&self) -> bool {
+    pub(crate) fn active(&self) -> bool {
         self.active.load(Ordering::Relaxed)
     }
 
-    pub fn generation(&self) -> u64 {
+    pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
 
