@@ -246,7 +246,7 @@ mod tests {
                 scale_pct: 175,
                 hand_style: HandStyle::GINGERBREAD,
                 tap_effect: TapEffect::WINTER,
-                sound: SoundPreset::Bell,
+                sound: SoundPreset::BELL,
                 volume: 25,
                 ..Default::default()
             }),
@@ -255,7 +255,7 @@ mod tests {
         assert_eq!(app.state().scale_pct, 175);
         assert_eq!(app.state().hand_style, HandStyle::GINGERBREAD);
         assert_eq!(app.state().tap_effect, TapEffect::WINTER);
-        assert_eq!(app.state().sound, SoundPreset::Bell);
+        assert_eq!(app.state().sound, SoundPreset::BELL);
         assert_eq!(app.state().volume, 25);
         assert_eq!(
             platform.effects,
@@ -315,11 +315,11 @@ mod tests {
         let mut platform = FakePlatform::new(vec![]);
         let mut app = App::new(Arc::new(OverlayState::new()));
         app.handle(
-            Event::Menu(MenuAction::SetSound(SoundPreset::Pop)),
+            Event::Menu(MenuAction::SetSound(SoundPreset::POP)),
             &mut platform,
         );
         app.handle(Event::Menu(MenuAction::SetVolume(250)), &mut platform);
-        assert_eq!(app.state().sound, SoundPreset::Pop);
+        assert_eq!(app.state().sound, SoundPreset::POP);
         assert_eq!(app.state().volume, 100);
         assert_eq!(
             platform
@@ -330,7 +330,7 @@ mod tests {
             2
         );
         assert!(platform.effects.contains(&Effect::SaveSettings(Settings {
-            sound: SoundPreset::Pop,
+            sound: SoundPreset::POP,
             volume: 100,
             ..Default::default()
         })));
@@ -537,7 +537,7 @@ mod tests {
         let mut app = App::new(Arc::new(OverlayState::new()));
         let mut draft = Settings {
             scale_pct: 135,
-            sound: SoundPreset::Bell,
+            sound: SoundPreset::BELL,
             ..Default::default()
         };
         draft
@@ -551,7 +551,7 @@ mod tests {
             .contains(&Effect::RegisterHotkeys(draft.hotkeys)));
         assert!(platform
             .effects
-            .contains(&Effect::PreviewClickSound(SoundPreset::Bell)));
+            .contains(&Effect::PreviewClickSound(SoundPreset::BELL)));
     }
 
     #[test]
@@ -697,7 +697,7 @@ mod tests {
 
         app.handle(
             Event::SettingsPreview(Settings {
-                sound: SoundPreset::Bell,
+                sound: SoundPreset::BELL,
                 ..Default::default()
             }),
             &mut platform,
@@ -706,7 +706,7 @@ mod tests {
         assert_eq!(
             platform.effects,
             vec![
-                Effect::PreviewClickSound(SoundPreset::Bell),
+                Effect::PreviewClickSound(SoundPreset::BELL),
                 Effect::PreviewChanged
             ]
         );

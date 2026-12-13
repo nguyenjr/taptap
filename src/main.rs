@@ -25,7 +25,7 @@ use platform::{
 use resvg::usvg::{Options, Tree};
 use settings::{
     format_hotkey_spec, format_modifiers, modifier_flag_for_key, HotkeyMap, HotkeySpec, Modifiers,
-    Settings, SoundPreset, MODIFIER_KEYS,
+    Settings, SoundPreset, MODIFIER_KEYS, SOUNDS,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -631,6 +631,7 @@ impl MenuBinding {
         match self.action {
             MenuAction::SetHand(style) => style.binding().label.to_string(),
             MenuAction::SetTapEffect(effect) => effect.binding().label.to_string(),
+            MenuAction::SetSound(preset) => preset.binding().label.to_string(),
             _ => self.label.expect("menu item has a label").to_string(),
         }
     }
@@ -719,46 +720,6 @@ fn menu_bindings() -> Vec<MenuBinding> {
             checked: false,
         },
         MenuBinding {
-            id: "sound-wood",
-            label: Some("Wood Knock"),
-            hotkey: None,
-            action: MenuAction::SetSound(SoundPreset::Wood),
-            group: MenuGroup::ClickSound,
-            checked: true,
-        },
-        MenuBinding {
-            id: "sound-click",
-            label: Some("Click"),
-            hotkey: None,
-            action: MenuAction::SetSound(SoundPreset::Click),
-            group: MenuGroup::ClickSound,
-            checked: false,
-        },
-        MenuBinding {
-            id: "sound-bell",
-            label: Some("Bell"),
-            hotkey: None,
-            action: MenuAction::SetSound(SoundPreset::Bell),
-            group: MenuGroup::ClickSound,
-            checked: false,
-        },
-        MenuBinding {
-            id: "sound-pop",
-            label: Some("Pop"),
-            hotkey: None,
-            action: MenuAction::SetSound(SoundPreset::Pop),
-            group: MenuGroup::ClickSound,
-            checked: false,
-        },
-        MenuBinding {
-            id: "sound-jingle",
-            label: Some("Jingle Bell"),
-            hotkey: None,
-            action: MenuAction::SetSound(SoundPreset::JingleBell),
-            group: MenuGroup::ClickSound,
-            checked: false,
-        },
-        MenuBinding {
             id: "volume-0",
             label: Some("Off"),
             hotkey: None,
@@ -821,6 +782,18 @@ fn menu_bindings() -> Vec<MenuBinding> {
             action: MenuAction::SetTapEffect(tap_effect),
             group: MenuGroup::TapEffect,
             checked: tap_effect == TapEffect::default(),
+        });
+    }
+
+    for (index, sound) in SOUNDS.iter().enumerate() {
+        let preset = SoundPreset::from_index(index as u8);
+        bindings.push(MenuBinding {
+            id: sound.menu_id,
+            label: None,
+            hotkey: None,
+            action: MenuAction::SetSound(preset),
+            group: MenuGroup::ClickSound,
+            checked: preset == SoundPreset::default(),
         });
     }
     bindings
@@ -1658,18 +1631,13 @@ impl SettingsDialog {
                 24,
                 ID_SOUND_COMBO,
             );
-            let sound_labels: Vec<String> = menu_bindings()
-                .into_iter()
-                .filter(|binding| binding.group == MenuGroup::ClickSound)
-                .map(|binding| binding.label().to_string())
-                .collect();
-            for label in &sound_labels {
-                let text = wide_text(label);
+            for sound in SOUNDS {
+                let label = wide_text(sound.label);
                 SendMessageW(
                     sound_combo,
                     CB_ADDSTRING,
                     WPARAM(0),
-                    LPARAM(text.as_ptr() as isize),
+                    LPARAM(label.as_ptr() as isize),
                 );
             }
             child(
@@ -2010,7 +1978,7 @@ impl SettingsDialog {
             SendMessageW(
                 self.sound_combo,
                 CB_SETCURSEL,
-                WPARAM(self.draft.sound.as_u8() as usize),
+                WPARAM(self.draft.sound.as_index()),
                 LPARAM(0),
             );
             SendMessageW(
@@ -3919,6 +3887,20 @@ mod tests {
                     && binding.action == action
                     && binding.id == effect.menu_id
                     && binding.label() == effect.label
+            }));
+        }
+    }
+
+    #[test]
+    fn every_sound_has_a_menu_binding() {
+        let bindings = menu_bindings();
+        for (index, sound) in SOUNDS.iter().enumerate() {
+            let action = MenuAction::SetSound(SoundPreset::from_index(index as u8));
+            assert!(bindings.iter().any(|binding| {
+                binding.group == MenuGroup::ClickSound
+                    && binding.action == action
+                    && binding.id == sound.menu_id
+                    && binding.label() == sound.label
             }));
         }
     }

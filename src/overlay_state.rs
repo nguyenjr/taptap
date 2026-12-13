@@ -25,7 +25,7 @@ impl Default for OverlayStateSnapshot {
             scale_pct: 100,
             hand_style: HandStyle::default(),
             tap_effect: TapEffect::default(),
-            sound: SoundPreset::Wood,
+            sound: SoundPreset::WOOD,
             volume: 100,
             hotkeys: HotkeyMap::default(),
         }
@@ -296,8 +296,8 @@ mod tests {
     fn volume_clamps_and_sound_selections_apply() {
         assert_eq!(apply(&[Command::SetVolume(250)]).volume, 100);
         assert_eq!(
-            apply(&[Command::SetSound(SoundPreset::Bell)]).sound,
-            SoundPreset::Bell
+            apply(&[Command::SetSound(SoundPreset::BELL)]).sound,
+            SoundPreset::BELL
         );
     }
 
@@ -309,7 +309,7 @@ mod tests {
                 scale_pct: 175,
                 hand_style: HandStyle::GINGERBREAD,
                 tap_effect: TapEffect::WINTER,
-                sound: SoundPreset::Pop,
+                sound: SoundPreset::POP,
                 volume: 25,
                 ..Default::default()
             }),
@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(snapshot.scale_pct, 175);
         assert_eq!(snapshot.hand_style, HandStyle::GINGERBREAD);
         assert_eq!(snapshot.tap_effect, TapEffect::WINTER);
-        assert_eq!(snapshot.sound, SoundPreset::Pop);
+        assert_eq!(snapshot.sound, SoundPreset::POP);
         assert_eq!(snapshot.volume, 25);
     }
 
@@ -329,7 +329,7 @@ mod tests {
         state.apply(Command::SetScale(135));
         state.apply(Command::SetHand(HandStyle::GINGERBREAD));
         state.apply(Command::SetTapEffect(TapEffect::WINTER));
-        state.apply(Command::SetSound(SoundPreset::Click));
+        state.apply(Command::SetSound(SoundPreset::CLICK));
         state.apply(Command::SetVolume(0));
         assert_eq!(
             state.settings(),
@@ -337,7 +337,7 @@ mod tests {
                 scale_pct: 135,
                 hand_style: HandStyle::GINGERBREAD,
                 tap_effect: TapEffect::WINTER,
-                sound: SoundPreset::Click,
+                sound: SoundPreset::CLICK,
                 volume: 0,
                 ..Default::default()
             }
