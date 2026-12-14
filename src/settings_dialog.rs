@@ -23,28 +23,27 @@ use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POI
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateFontW, CreateSolidBrush, DeleteDC, DeleteObject,
     DrawTextW, EndPaint, EnumFontFamiliesExW, FillRect, GetDC, GetStockObject, GetTextMetricsW,
-    InvalidateRect, MapWindowPoints, RedrawWindow, ReleaseDC, SelectObject, SetBkColor, SetBkMode,
-    SetTextColor, BLACK_BRUSH, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DEFAULT_QUALITY, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_REGULAR, FW_SEMIBOLD, HBITMAP, HBRUSH,
-    HDC, HFONT, LOGFONTW, OUT_DEFAULT_PRECIS, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE,
+    InvalidateRect, MapWindowPoints, RedrawWindow, ReleaseDC, ScreenToClient, SelectObject,
+    SetBkColor, SetBkMode, SetTextColor, BLACK_BRUSH, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DEFAULT_QUALITY, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS,
+    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_REGULAR, FW_SEMIBOLD, HBITMAP,
+    HBRUSH, HDC, HFONT, LOGFONTW, OUT_DEFAULT_PRECIS, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE,
     RDW_INVALIDATE, SRCCOPY, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
     BeginBufferedPaint, BufferedPaintClear, BufferedPaintInit, BufferedPaintSetAlpha,
     BufferedPaintUnInit, CloseThemeData, DrawThemeTextEx, EndBufferedPaint, GetComboBoxInfo,
-    InitCommonControlsEx, OpenThemeData, BPBF_TOPDOWNDIB, CDDS_ITEMPREPAINT, CDDS_PREPAINT,
-    CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED, CDRF_NOTIFYITEMDRAW, CDRF_SKIPDEFAULT, COMBOBOXINFO,
-    DRAWITEMSTRUCT, DTTOPTS, DTT_COMPOSITED, DTT_TEXTCOLOR, EM_SETRECT, ICC_BAR_CLASSES,
-    INITCOMMONCONTROLSEX, NMCUSTOMDRAW, NMHDR, NM_CUSTOMDRAW, ODS_FOCUS, ODS_HOTLIGHT,
-    ODS_NOFOCUSRECT, ODS_SELECTED, ODT_BUTTON, ODT_STATIC, TBCD_CHANNEL, TBCD_THUMB, TBCD_TICS,
-    TBM_GETRANGEMAX, TBM_GETRANGEMIN, TBM_SETPOS, TBM_SETRANGE, TBS_NOTICKS, TB_THUMBTRACK,
-    WM_MOUSELEAVE,
+    InitCommonControlsEx, OpenThemeData, BPBF_TOPDOWNDIB, CDDS_PREPAINT, CDIS_FOCUS, CDIS_HOT,
+    CDIS_SELECTED, CDRF_SKIPDEFAULT, COMBOBOXINFO, DRAWITEMSTRUCT, DTTOPTS, DTT_COMPOSITED,
+    DTT_TEXTCOLOR, EM_SETRECT, EM_SETSEL, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, NMCUSTOMDRAW,
+    NMHDR, NM_CUSTOMDRAW, ODS_FOCUS, ODS_HOTLIGHT, ODS_NOFOCUSRECT, ODS_SELECTED, ODT_BUTTON,
+    ODT_STATIC, TBM_GETRANGEMAX, TBM_GETRANGEMIN, TBM_GETTHUMBRECT, TBM_SETPOS, TBM_SETRANGE,
+    TBS_NOTICKS, TB_THUMBTRACK, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
-    VK_RETURN, VK_SHIFT, VK_TAB,
+    GetCapture, GetFocus, GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -93,6 +92,7 @@ pub(crate) fn resize_combo_dropdown(combo: HWND) {
 pub(crate) enum FontRole {
     Title,
     Section,
+    ButtonPrimary,
     Body,
 }
 
@@ -106,7 +106,9 @@ pub(crate) fn resolve_font_face(
 ) -> &'static str {
     match role {
         FontRole::Title if has_variable_display => "Segoe UI Variable Display",
-        FontRole::Section | FontRole::Body if has_variable_text => "Segoe UI Variable Text",
+        FontRole::Section | FontRole::ButtonPrimary | FontRole::Body if has_variable_text => {
+            "Segoe UI Variable Text"
+        }
         _ => "Segoe UI",
     }
 }
@@ -116,7 +118,7 @@ pub(crate) fn resolve_font_face(
 pub(crate) fn font_spec(role: FontRole, dpi: f32) -> (i32, i32) {
     let (px, weight) = match role {
         FontRole::Title => (24.0, FW_SEMIBOLD.0 as i32),
-        FontRole::Section => (13.0, FW_SEMIBOLD.0 as i32),
+        FontRole::Section | FontRole::ButtonPrimary => (13.0, FW_SEMIBOLD.0 as i32),
         FontRole::Body => (14.0, FW_REGULAR.0 as i32),
     };
     (-(px * dpi).round() as i32, weight)
@@ -215,7 +217,7 @@ impl SettingsFonts {
     fn for_role(&self, role: FontRole) -> HFONT {
         match role {
             FontRole::Title => self.title,
-            FontRole::Section => self.section,
+            FontRole::Section | FontRole::ButtonPrimary => self.section,
             FontRole::Body => self.body,
         }
     }
@@ -254,6 +256,7 @@ fn parse_percentage(text: &str, min: i32, max: i32) -> Option<i32> {
 }
 
 pub(crate) const SS_OWNERDRAW: u32 = 0x000D;
+const TBM_GETPOS: u32 = 1024;
 
 /// Whether a window message received by `settings_wnd_proc` should be posted
 /// to the UI loop as `WM_APP + msg`. Synchronous paint and custom-draw
@@ -276,6 +279,16 @@ pub(crate) fn unwrap_forwarded_message(raw_message: u32) -> u32 {
     raw_message
 }
 
+/// Foreground color for Settings `Static` labels (`ID_WARNING`, `ID_HELPER`,
+/// and standard labels), shared by owner-draw and `WM_CTLCOLORSTATIC`.
+pub(crate) fn static_text_color(ctrl_id: usize, palette: ThemePalette) -> (u8, u8, u8) {
+    match ctrl_id {
+        ID_WARNING => palette.warning_fg,
+        ID_HELPER => palette.muted_fg,
+        _ => palette.text_fg,
+    }
+}
+
 /// Foreground color for the borderless value `Edit` controls: muted in Light
 /// and Dark modes, full system text color in High Contrast for legibility.
 pub(crate) fn edit_text_color(mode: ThemeMode, palette: ThemePalette) -> (u8, u8, u8) {
@@ -283,6 +296,14 @@ pub(crate) fn edit_text_color(mode: ThemeMode, palette: ThemePalette) -> (u8, u8
         ThemeMode::HighContrast => palette.text_fg,
         ThemeMode::Light | ThemeMode::Dark => palette.muted_fg,
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RenderTheme<'a> {
+    pub(crate) dpi: f32,
+    pub(crate) mode: ThemeMode,
+    pub(crate) palette: &'a ThemePalette,
+    pub(crate) mica_active: bool,
 }
 
 fn rounded_rect_path_at(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Option<Path> {
@@ -318,18 +339,18 @@ fn rounded_rect_path_at(x: f32, y: f32, width: f32, height: f32, radius: f32) ->
 pub(crate) fn render_cards_pixmap(
     width: u32,
     height: u32,
-    dpi: f32,
-    palette: ThemePalette,
-    mica_active: bool,
+    theme: RenderTheme<'_>,
 ) -> Option<Pixmap> {
     let mut pixmap = Pixmap::new(width, height)?;
-    if mica_active {
+    let palette = theme.palette;
+    if theme.mica_active {
         pixmap.fill(Color::TRANSPARENT);
     } else {
         let (r, g, b) = palette.window_bg;
         pixmap.fill(Color::from_rgba8(r, g, b, 255));
     }
 
+    let dpi = theme.dpi;
     let radius = CARD_CORNER_RADIUS as f32 * dpi;
     let mut card_fill = Paint::default();
     card_fill.set_color_rgba8(palette.card_bg.0, palette.card_bg.1, palette.card_bg.2, 255);
@@ -616,25 +637,22 @@ pub(crate) fn button_style(
 
 /// Renders an owner-drawn button's chrome (surface backdrop, rounded fill,
 /// outline, and optional focus ring) into a premultiplied RGBA `Pixmap`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_button_pixmap(
     width: u32,
     height: u32,
-    dpi: f32,
     role: ButtonRole,
     state: ButtonVisualState,
-    mode: ThemeMode,
-    palette: ThemePalette,
-    mica_active: bool,
+    theme: RenderTheme<'_>,
 ) -> Option<Pixmap> {
     let mut pixmap = Pixmap::new(width, height)?;
+    let palette = *theme.palette;
     match role {
         ButtonRole::Keycap => {
             let (r, g, b) = palette.card_bg;
             pixmap.fill(Color::from_rgba8(r, g, b, 255));
         }
         ButtonRole::Primary | ButtonRole::Secondary => {
-            if mica_active {
+            if theme.mica_active {
                 pixmap.fill(Color::TRANSPARENT);
             } else {
                 let (r, g, b) = palette.window_bg;
@@ -643,7 +661,8 @@ pub(crate) fn render_button_pixmap(
         }
     }
 
-    let style = button_style(role, state, mode, palette);
+    let dpi = theme.dpi;
+    let style = button_style(role, state, theme.mode, palette);
     let w = width as f32;
     let h = height as f32;
     let radius = style.corner_radius * dpi;
@@ -919,23 +938,17 @@ unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, state: &SettingsThemeState) {
 
     let item_state = dis.itemState.0;
     let visual = ButtonVisualState {
-        hovered: state.hovered_button == Some(dis.hwndItem) || (item_state & ODS_HOTLIGHT.0) != 0,
+        hovered: state.interaction.hovered_button == Some(dis.hwndItem)
+            || (item_state & ODS_HOTLIGHT.0) != 0,
         pressed: (item_state & ODS_SELECTED.0) != 0,
         focused: (item_state & ODS_FOCUS.0) != 0,
         show_focus_rect: (item_state & ODS_NOFOCUSRECT.0) == 0,
-        capturing: state.capturing_hotkey == Some(dis.hwndItem),
+        capturing: state.interaction.capturing_hotkey == Some(dis.hwndItem),
     };
 
-    let Some(mut pixmap) = render_button_pixmap(
-        w as u32,
-        h as u32,
-        state.dpi,
-        role,
-        visual,
-        state.mode,
-        state.palette,
-        state.mica_active,
-    ) else {
+    let Some(mut pixmap) =
+        render_button_pixmap(w as u32, h as u32, role, visual, state.render_theme())
+    else {
         return;
     };
 
@@ -944,29 +957,19 @@ unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, state: &SettingsThemeState) {
     let text = SettingsDialog::get_text(dis.hwndItem);
     let pad_x = (8.0 * state.dpi).round() as i32;
 
-    if role == ButtonRole::Keycap && !visual.capturing {
-        let tokens = split_keycap_tokens(&text);
-        if tokens.len() > 1 {
-            composite_keycap_tokens_on_pixmap(
-                dis.hDC,
-                &mut pixmap,
-                font,
-                &tokens,
-                style.text,
-                style.separator,
-                pad_x,
-            );
-        } else {
-            composite_single_text_on_pixmap(
-                dis.hDC,
-                &mut pixmap,
-                font,
-                &text,
-                style.text,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-                pad_x,
-            );
-        }
+    let keycap_tokens = (role == ButtonRole::Keycap && !visual.capturing)
+        .then(|| split_keycap_tokens(&text))
+        .filter(|tokens| tokens.len() > 1);
+    if let Some(tokens) = keycap_tokens {
+        composite_keycap_tokens_on_pixmap(
+            dis.hDC,
+            &mut pixmap,
+            font,
+            &tokens,
+            style.text,
+            style.separator,
+            pad_x,
+        );
     } else {
         composite_single_text_on_pixmap(
             dis.hDC,
@@ -982,6 +985,34 @@ unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, state: &SettingsThemeState) {
     draw_pixmap_to_hdc(dis.hDC, rc.left, rc.top, &pixmap);
 }
 
+unsafe fn fill_and_draw_static_text(
+    hdc: HDC,
+    rc: RECT,
+    bg_brush: HBRUSH,
+    font: HFONT,
+    text: &str,
+    fg: (u8, u8, u8),
+    flags: DRAW_TEXT_FORMAT,
+) {
+    let _ = FillRect(hdc, &rc, bg_brush);
+    if text.is_empty() {
+        return;
+    }
+    let old_font = if !font.0.is_null() {
+        Some(SelectObject(hdc, font))
+    } else {
+        None
+    };
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, rgb_to_colorref(fg));
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let mut text_rc = rc;
+    DrawTextW(hdc, &mut wide, &mut text_rc, flags);
+    if let Some(old) = old_font {
+        let _ = SelectObject(hdc, old);
+    }
+}
+
 unsafe fn draw_owner_static(dis: &DRAWITEMSTRUCT, state: &SettingsThemeState) {
     let rc = dis.rcItem;
     let w = rc.right - rc.left;
@@ -990,14 +1021,7 @@ unsafe fn draw_owner_static(dis: &DRAWITEMSTRUCT, state: &SettingsThemeState) {
         return;
     }
 
-    let id = dis.CtlID as usize;
-    let fg = if id == ID_WARNING {
-        state.palette.warning_fg
-    } else if id == ID_HELPER {
-        state.palette.muted_fg
-    } else {
-        state.palette.text_fg
-    };
+    let fg = static_text_color(dis.CtlID as usize, state.palette);
     let outside_card = state.outside_card_statics.contains(&dis.hwndItem);
     let font = HFONT(SendMessageW(dis.hwndItem, WM_GETFONT, WPARAM(0), LPARAM(0)).0 as *mut _);
     let text = SettingsDialog::get_text(dis.hwndItem);
@@ -1069,44 +1093,60 @@ unsafe fn draw_owner_static(dis: &DRAWITEMSTRUCT, state: &SettingsThemeState) {
         let mut buf_dc = HDC::default();
         let hbp = BeginBufferedPaint(dis.hDC, &rc, BPBF_TOPDOWNDIB, None, &mut buf_dc);
         if hbp != 0 {
-            let _ = FillRect(buf_dc, &rc, bg_brush);
-            if !text.is_empty() {
-                let old_font = if !font.0.is_null() {
-                    Some(SelectObject(buf_dc, font))
-                } else {
-                    None
-                };
-                SetBkMode(buf_dc, TRANSPARENT);
-                SetTextColor(buf_dc, rgb_to_colorref(fg));
-                let mut wide: Vec<u16> = text.encode_utf16().collect();
-                let mut text_rc = rc;
-                DrawTextW(buf_dc, &mut wide, &mut text_rc, flags);
-                if let Some(old) = old_font {
-                    let _ = SelectObject(buf_dc, old);
-                }
-            }
+            fill_and_draw_static_text(buf_dc, rc, bg_brush, font, &text, fg, flags);
             let _ = BufferedPaintSetAlpha(hbp, None, 255);
             let _ = EndBufferedPaint(hbp, true);
             return;
         }
     }
 
-    let _ = FillRect(dis.hDC, &rc, bg_brush);
-    if !text.is_empty() {
-        let old_font = if !font.0.is_null() {
-            Some(SelectObject(dis.hDC, font))
-        } else {
-            None
-        };
-        SetBkMode(dis.hDC, TRANSPARENT);
-        SetTextColor(dis.hDC, rgb_to_colorref(fg));
-        let mut wide: Vec<u16> = text.encode_utf16().collect();
-        let mut text_rc = rc;
-        DrawTextW(dis.hDC, &mut wide, &mut text_rc, flags);
-        if let Some(old) = old_font {
-            let _ = SelectObject(dis.hDC, old);
-        }
+    fill_and_draw_static_text(dis.hDC, rc, bg_brush, font, &text, fg, flags);
+}
+
+type RawWndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+
+unsafe fn install_userdata_subclass(hwnd: HWND, proc: RawWndProc) {
+    let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, proc as *const () as isize);
+    if prev != 0 {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, prev);
     }
+}
+
+unsafe fn read_and_maybe_uninstall_subclass(hwnd: HWND, msg: u32) -> WNDPROC {
+    let prev = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if msg == WM_NCDESTROY && prev != 0 {
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, prev);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    }
+    if prev != 0 {
+        Some(std::mem::transmute::<isize, RawWndProc>(prev))
+    } else {
+        None
+    }
+}
+
+unsafe fn call_subclass_prev(
+    prev_proc: WNDPROC,
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if prev_proc.is_some() {
+        CallWindowProcW(prev_proc, hwnd, msg, wparam, lparam)
+    } else {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+}
+
+unsafe fn parent_mica_active(hwnd: HWND) -> bool {
+    GetParent(hwnd)
+        .ok()
+        .map(|parent| {
+            let ptr = GetWindowLongPtrW(parent, GWLP_USERDATA) as *const SettingsThemeState;
+            !ptr.is_null() && (*ptr).mica_active
+        })
+        .unwrap_or(false)
 }
 
 unsafe extern "system" fn button_hover_wnd_proc(
@@ -1115,14 +1155,13 @@ unsafe extern "system" fn button_hover_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let prev = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     match msg {
         WM_ERASEBKGND => return LRESULT(1),
         WM_MOUSEMOVE => {
             if let Ok(parent) = GetParent(hwnd) {
                 let ptr = GetWindowLongPtrW(parent, GWLP_USERDATA) as *mut SettingsThemeState;
-                if !ptr.is_null() && (*ptr).hovered_button != Some(hwnd) {
-                    if let Some(old) = (*ptr).hovered_button.replace(hwnd) {
+                if !ptr.is_null() && (*ptr).interaction.hovered_button != Some(hwnd) {
+                    if let Some(old) = (*ptr).interaction.hovered_button.replace(hwnd) {
                         let _ = InvalidateRect(old, None, false);
                     }
                     let mut tme = TRACKMOUSEEVENT {
@@ -1139,8 +1178,8 @@ unsafe extern "system" fn button_hover_wnd_proc(
         WM_MOUSELEAVE => {
             if let Ok(parent) = GetParent(hwnd) {
                 let ptr = GetWindowLongPtrW(parent, GWLP_USERDATA) as *mut SettingsThemeState;
-                if !ptr.is_null() && (*ptr).hovered_button == Some(hwnd) {
-                    (*ptr).hovered_button = None;
+                if !ptr.is_null() && (*ptr).interaction.hovered_button == Some(hwnd) {
+                    (*ptr).interaction.hovered_button = None;
                     let _ = InvalidateRect(hwnd, None, false);
                 }
             }
@@ -1148,38 +1187,16 @@ unsafe extern "system" fn button_hover_wnd_proc(
         WM_NCDESTROY => {
             if let Ok(parent) = GetParent(hwnd) {
                 let ptr = GetWindowLongPtrW(parent, GWLP_USERDATA) as *mut SettingsThemeState;
-                if !ptr.is_null() && (*ptr).hovered_button == Some(hwnd) {
-                    (*ptr).hovered_button = None;
+                if !ptr.is_null() && (*ptr).interaction.hovered_button == Some(hwnd) {
+                    (*ptr).interaction.hovered_button = None;
                 }
-            }
-            if prev != 0 {
-                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, prev);
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             }
         }
         _ => {}
     }
 
-    if prev != 0 {
-        let prev_proc: WNDPROC = Some(std::mem::transmute::<
-            isize,
-            unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
-        >(prev));
-        CallWindowProcW(prev_proc, hwnd, msg, wparam, lparam)
-    } else {
-        DefWindowProcW(hwnd, msg, wparam, lparam)
-    }
-}
-
-unsafe fn install_button_hover_subclass(hwnd: HWND) {
-    let prev = SetWindowLongPtrW(
-        hwnd,
-        GWLP_WNDPROC,
-        button_hover_wnd_proc as *const () as isize,
-    );
-    if prev != 0 {
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, prev);
-    }
+    let prev_proc = read_and_maybe_uninstall_subclass(hwnd, msg);
+    call_subclass_prev(prev_proc, hwnd, msg, wparam, lparam)
 }
 
 fn is_inside_any_card(y: i32) -> bool {
@@ -1202,106 +1219,24 @@ pub(crate) struct TrackbarThumbState {
     pub(crate) hovered: bool,
     pub(crate) pressed: bool,
     pub(crate) focused: bool,
+    pub(crate) show_focus_rect: bool,
 }
 
 fn trackbar_outer_radius(height: u32, dpi: f32) -> f32 {
     (8.5 * dpi).min((height as f32 - 2.0) * 0.5).max(4.0)
 }
 
-/// Renders the custom-drawn trackbar channel (opaque `card_bg` backdrop,
-/// rounded 4px `track_bg` track, and `accent` filled left segment) into a
-/// premultiplied RGBA `Pixmap` with `alpha == 255` on every pixel.
-pub(crate) fn render_trackbar_channel_pixmap(
-    width: u32,
-    height: u32,
-    dpi: f32,
-    ratio: f32,
-    mode: ThemeMode,
-    palette: ThemePalette,
-) -> Option<Pixmap> {
-    let mut pixmap = Pixmap::new(width, height)?;
-    pixmap.fill(Color::from_rgba8(
-        palette.card_bg.0,
-        palette.card_bg.1,
-        palette.card_bg.2,
-        255,
-    ));
-
-    let outer_r = trackbar_outer_radius(height, dpi);
-    let track_h = (4.0 * dpi).round().max(2.0);
-    let track_r = track_h * 0.5;
-    let track_left = outer_r;
-    let track_right = (width as f32 - outer_r).max(track_left);
-    let track_w = track_right - track_left;
-    let track_y = (height as f32 - track_h) * 0.5;
-
-    if let Some(track_path) = rounded_rect_path_at(track_left, track_y, track_w, track_h, track_r) {
-        let mut paint = Paint::default();
-        paint.set_color_rgba8(
-            palette.track_bg.0,
-            palette.track_bg.1,
-            palette.track_bg.2,
-            255,
-        );
-        paint.anti_alias = true;
-        pixmap.fill_path(
-            &track_path,
-            &paint,
-            FillRule::Winding,
-            Transform::default(),
-            None,
-        );
-
-        if mode == ThemeMode::HighContrast {
-            let mut border = Paint::default();
-            border.set_color_rgba8(
-                palette.control_border.0,
-                palette.control_border.1,
-                palette.control_border.2,
-                255,
-            );
-            border.anti_alias = true;
-            let stroke = Stroke {
-                width: (1.0 * dpi).max(1.0),
-                ..Default::default()
-            };
-            pixmap.stroke_path(&track_path, &border, &stroke, Transform::default(), None);
-        }
-    }
-
-    let fill_w = (track_w * ratio.clamp(0.0, 1.0)).min(track_w);
-    if fill_w > 0.5 {
-        let seg_w = fill_w.max(track_h).min(track_w);
-        if let Some(fill_path) = rounded_rect_path_at(track_left, track_y, seg_w, track_h, track_r)
-        {
-            let mut paint = Paint::default();
-            paint.set_color_rgba8(palette.accent.0, palette.accent.1, palette.accent.2, 255);
-            paint.anti_alias = true;
-            pixmap.fill_path(
-                &fill_path,
-                &paint,
-                FillRule::Winding,
-                Transform::default(),
-                None,
-            );
-        }
-    }
-
-    Some(pixmap)
-}
-
-#[allow(clippy::too_many_arguments)]
 fn draw_trackbar_thumb_on_pixmap(
     pixmap: &mut Pixmap,
     cx: f32,
     cy: f32,
     outer_r: f32,
-    dpi: f32,
     state: TrackbarThumbState,
-    mode: ThemeMode,
-    palette: ThemePalette,
+    theme: RenderTheme<'_>,
 ) {
-    let high_contrast = mode == ThemeMode::HighContrast;
+    let dpi = theme.dpi;
+    let palette = theme.palette;
+    let high_contrast = theme.mode == ThemeMode::HighContrast;
     let stroke_w = (1.0 * dpi).max(1.0);
     let ring_r = (outer_r - stroke_w * 0.5).max(1.0);
 
@@ -1367,26 +1302,125 @@ fn draw_trackbar_thumb_on_pixmap(
     }
 }
 
-/// Renders the complete custom-drawn trackbar (opaque `card_bg` backdrop,
-/// rounded channel + accent fill, and circular thumb at `ratio`) with
-/// `alpha == 255` on every pixel.
-#[allow(clippy::too_many_arguments)]
+/// Renders the complete custom-drawn trackbar in a single pass (opaque
+/// `card_bg` backdrop, rounded 4px channel + `accent` fill, circular thumb
+/// aligned to `thumb_rect` when provided, and crisp opaque focus indicator)
+/// with `alpha == 255` on every pixel.
 pub(crate) fn render_trackbar_pixmap(
     width: u32,
     height: u32,
-    dpi: f32,
     ratio: f32,
+    thumb_rect: Option<RECT>,
     state: TrackbarThumbState,
-    mode: ThemeMode,
-    palette: ThemePalette,
+    theme: RenderTheme<'_>,
 ) -> Option<Pixmap> {
-    let mut pixmap = render_trackbar_channel_pixmap(width, height, dpi, ratio, mode, palette)?;
-    let outer_r = trackbar_outer_radius(height, dpi).min((width as f32 - 2.0) * 0.5);
+    let mut pixmap = Pixmap::new(width, height)?;
+    let dpi = theme.dpi;
+    let palette = theme.palette;
+    pixmap.fill(Color::from_rgba8(
+        palette.card_bg.0,
+        palette.card_bg.1,
+        palette.card_bg.2,
+        255,
+    ));
+
+    let w = width as f32;
+    let h = height as f32;
+    let outer_r = trackbar_outer_radius(height, dpi).min((w - 2.0) * 0.5);
+    let track_h = (4.0 * dpi).round().max(2.0);
+    let track_r = track_h * 0.5;
     let track_left = outer_r;
-    let track_right = (width as f32 - outer_r).max(track_left);
-    let cx = track_left + (track_right - track_left) * ratio.clamp(0.0, 1.0);
-    let cy = height as f32 * 0.5;
-    draw_trackbar_thumb_on_pixmap(&mut pixmap, cx, cy, outer_r, dpi, state, mode, palette);
+    let track_right = (w - outer_r).max(track_left);
+    let track_w = track_right - track_left;
+    let track_y = (h - track_h) * 0.5;
+
+    let clamped_ratio = ratio.clamp(0.0, 1.0);
+    let cx = thumb_rect
+        .filter(|rc| rc.right > rc.left)
+        .map(|rc| ((rc.left + rc.right) as f32 * 0.5).clamp(track_left, track_right))
+        .unwrap_or_else(|| track_left + track_w * clamped_ratio);
+    let cy = h * 0.5;
+
+    if let Some(track_path) = rounded_rect_path_at(track_left, track_y, track_w, track_h, track_r) {
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(
+            palette.track_bg.0,
+            palette.track_bg.1,
+            palette.track_bg.2,
+            255,
+        );
+        paint.anti_alias = true;
+        pixmap.fill_path(
+            &track_path,
+            &paint,
+            FillRule::Winding,
+            Transform::default(),
+            None,
+        );
+
+        if theme.mode == ThemeMode::HighContrast {
+            let mut border = Paint::default();
+            border.set_color_rgba8(
+                palette.control_border.0,
+                palette.control_border.1,
+                palette.control_border.2,
+                255,
+            );
+            border.anti_alias = true;
+            let stroke = Stroke {
+                width: (1.0 * dpi).max(1.0),
+                ..Default::default()
+            };
+            pixmap.stroke_path(&track_path, &border, &stroke, Transform::default(), None);
+        }
+    }
+
+    let fill_w = if clamped_ratio <= 0.0 {
+        0.0
+    } else {
+        (cx - track_left).clamp(0.0, track_w)
+    };
+    if fill_w > 0.5 {
+        let seg_w = fill_w.max(track_h).min(track_w);
+        if let Some(fill_path) = rounded_rect_path_at(track_left, track_y, seg_w, track_h, track_r)
+        {
+            let mut paint = Paint::default();
+            paint.set_color_rgba8(palette.accent.0, palette.accent.1, palette.accent.2, 255);
+            paint.anti_alias = true;
+            pixmap.fill_path(
+                &fill_path,
+                &paint,
+                FillRule::Winding,
+                Transform::default(),
+                None,
+            );
+        }
+    }
+
+    draw_trackbar_thumb_on_pixmap(&mut pixmap, cx, cy, outer_r, state, theme);
+
+    if state.focused && state.show_focus_rect {
+        let stroke_w = (1.0 * dpi).max(1.0);
+        let inset = stroke_w * 0.5;
+        let radius = (4.0 * dpi).min((h - stroke_w) * 0.5).max(1.0);
+        if let Some(focus_path) = rounded_rect_path_at(
+            inset,
+            inset,
+            (w - stroke_w).max(0.0),
+            (h - stroke_w).max(0.0),
+            radius,
+        ) {
+            let mut paint = Paint::default();
+            paint.set_color_rgba8(palette.text_fg.0, palette.text_fg.1, palette.text_fg.2, 255);
+            paint.anti_alias = true;
+            let stroke = Stroke {
+                width: stroke_w,
+                ..Default::default()
+            };
+            pixmap.stroke_path(&focus_path, &paint, &stroke, Transform::default(), None);
+        }
+    }
+
     Some(pixmap)
 }
 
@@ -1394,6 +1428,9 @@ unsafe fn handle_trackbar_custom_draw(
     nmcd: &NMCUSTOMDRAW,
     state: &SettingsThemeState,
 ) -> Option<LRESULT> {
+    if nmcd.dwDrawStage != CDDS_PREPAINT {
+        return None;
+    }
     let slider = nmcd.hdr.hwndFrom;
     let mut client = RECT::default();
     let _ = GetClientRect(slider, &mut client);
@@ -1403,72 +1440,72 @@ unsafe fn handle_trackbar_custom_draw(
         return None;
     }
 
-    match nmcd.dwDrawStage {
-        CDDS_PREPAINT => {
-            if state.mica_active {
-                let mut buf_dc = HDC::default();
-                let hbp = BeginBufferedPaint(nmcd.hdc, &client, BPBF_TOPDOWNDIB, None, &mut buf_dc);
-                if hbp != 0 {
-                    let _ = FillRect(buf_dc, &client, state.card_brush);
-                    let _ = BufferedPaintSetAlpha(hbp, None, 255);
-                    let _ = EndBufferedPaint(hbp, true);
-                } else {
-                    let _ = FillRect(nmcd.hdc, &client, state.card_brush);
-                }
-            } else {
-                let _ = FillRect(nmcd.hdc, &client, state.card_brush);
-            }
-            Some(LRESULT(CDRF_NOTIFYITEMDRAW as isize))
-        }
-        CDDS_ITEMPREPAINT => {
-            let item = nmcd.dwItemSpec as u32;
-            if item == TBCD_TICS {
-                return Some(LRESULT(CDRF_SKIPDEFAULT as isize));
-            }
-            let min = SendMessageW(slider, TBM_GETRANGEMIN, WPARAM(0), LPARAM(0)).0 as i32;
-            let max = SendMessageW(slider, TBM_GETRANGEMAX, WPARAM(0), LPARAM(0)).0 as i32;
-            let pos = SendMessageW(slider, 1024u32, WPARAM(0), LPARAM(0)).0 as i32;
-            let ratio = trackbar_fill_ratio(pos, min, max);
+    let min = SendMessageW(slider, TBM_GETRANGEMIN, WPARAM(0), LPARAM(0)).0 as i32;
+    let max = SendMessageW(slider, TBM_GETRANGEMAX, WPARAM(0), LPARAM(0)).0 as i32;
+    let pos = SendMessageW(slider, TBM_GETPOS, WPARAM(0), LPARAM(0)).0 as i32;
+    let ratio = trackbar_fill_ratio(pos, min, max);
 
-            if item == TBCD_CHANNEL {
-                if let Some(pixmap) = render_trackbar_channel_pixmap(
-                    w as u32,
-                    h as u32,
-                    state.dpi,
-                    ratio,
-                    state.mode,
-                    state.palette,
-                ) {
-                    draw_pixmap_to_hdc(nmcd.hdc, 0, 0, &pixmap);
-                }
-                return Some(LRESULT(CDRF_SKIPDEFAULT as isize));
-            }
+    let mut thumb_rc = RECT::default();
+    SendMessageW(
+        slider,
+        TBM_GETTHUMBRECT,
+        WPARAM(0),
+        LPARAM(&mut thumb_rc as *mut RECT as isize),
+    );
+    let thumb_rect =
+        (thumb_rc.right > thumb_rc.left && thumb_rc.bottom > thumb_rc.top).then_some(thumb_rc);
 
-            if item == TBCD_THUMB {
-                let item_state = nmcd.uItemState.0;
-                let thumb_state = TrackbarThumbState {
-                    hovered: (item_state & CDIS_HOT.0) != 0,
-                    pressed: (item_state & CDIS_SELECTED.0) != 0,
-                    focused: (item_state & CDIS_FOCUS.0) != 0 || GetFocus() == slider,
-                };
-                if let Some(pixmap) = render_trackbar_pixmap(
-                    w as u32,
-                    h as u32,
-                    state.dpi,
-                    ratio,
-                    thumb_state,
-                    state.mode,
-                    state.palette,
-                ) {
-                    draw_pixmap_to_hdc(nmcd.hdc, 0, 0, &pixmap);
-                }
-                return Some(LRESULT(CDRF_SKIPDEFAULT as isize));
-            }
+    let mut cursor = POINT::default();
+    let hovered = (nmcd.uItemState.0 & CDIS_HOT.0) != 0
+        || (GetCursorPos(&mut cursor).is_ok()
+            && ScreenToClient(slider, &mut cursor).as_bool()
+            && cursor.x >= 0
+            && cursor.x < w
+            && cursor.y >= 0
+            && cursor.y < h);
+    let pressed = (nmcd.uItemState.0 & CDIS_SELECTED.0) != 0 || GetCapture() == slider;
+    let focused = (nmcd.uItemState.0 & CDIS_FOCUS.0) != 0 || GetFocus() == slider;
+    let ui_state = SendMessageW(slider, WM_QUERYUISTATE, WPARAM(0), LPARAM(0)).0 as u32;
+    let show_focus_rect = (ui_state & UISF_HIDEFOCUS) == 0;
 
-            None
-        }
-        _ => None,
+    let thumb_state = TrackbarThumbState {
+        hovered,
+        pressed,
+        focused,
+        show_focus_rect,
+    };
+    if let Some(pixmap) = render_trackbar_pixmap(
+        w as u32,
+        h as u32,
+        ratio,
+        thumb_rect,
+        thumb_state,
+        state.render_theme(),
+    ) {
+        draw_pixmap_to_hdc(nmcd.hdc, 0, 0, &pixmap);
     }
+    Some(LRESULT(CDRF_SKIPDEFAULT as isize))
+}
+
+/// Whether a native `Edit` message can draw directly via `GetDC` outside
+/// `WM_PAINT` (zeroing alpha over Mica) and therefore needs an immediate
+/// `InvalidateRect` under Mica so buffered `WM_PAINT` restores `alpha = 255`.
+pub(crate) fn is_edit_direct_dc_message(msg: u32) -> bool {
+    matches!(
+        msg,
+        WM_CHAR
+            | WM_KEYDOWN
+            | WM_KEYUP
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONUP
+            | WM_MOUSEMOVE
+            | WM_SETFOCUS
+            | WM_KILLFOCUS
+            | WM_PASTE
+            | WM_CUT
+            | WM_UNDO
+            | EM_SETSEL
+    )
 }
 
 unsafe extern "system" fn edit_mica_wnd_proc(
@@ -1477,71 +1514,43 @@ unsafe extern "system" fn edit_mica_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let prev = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-    if msg == WM_NCDESTROY && prev != 0 {
-        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, prev);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-    }
+    let prev_proc = read_and_maybe_uninstall_subclass(hwnd, msg);
 
-    let prev_proc: WNDPROC = if prev != 0 {
-        Some(std::mem::transmute::<
-            isize,
-            unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
-        >(prev))
-    } else {
-        None
-    };
-
-    if msg == WM_PAINT && prev_proc.is_some() {
-        let mica_active = GetParent(hwnd)
-            .ok()
-            .map(|parent| {
-                let ptr = GetWindowLongPtrW(parent, GWLP_USERDATA) as *const SettingsThemeState;
-                !ptr.is_null() && (*ptr).mica_active
-            })
-            .unwrap_or(false);
-        if mica_active {
-            let mut ps = PAINTSTRUCT::default();
-            let hdc = BeginPaint(hwnd, &mut ps);
-            let mut client = RECT::default();
-            let _ = GetClientRect(hwnd, &mut client);
-            let mut buf_dc = HDC::default();
-            let hbp = BeginBufferedPaint(hdc, &client, BPBF_TOPDOWNDIB, None, &mut buf_dc);
-            if hbp != 0 {
-                CallWindowProcW(
-                    prev_proc,
-                    hwnd,
-                    WM_ERASEBKGND,
-                    WPARAM(buf_dc.0 as usize),
-                    LPARAM(0),
-                );
-                CallWindowProcW(
-                    prev_proc,
-                    hwnd,
-                    WM_PRINTCLIENT,
-                    WPARAM(buf_dc.0 as usize),
-                    LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize),
-                );
-                let _ = BufferedPaintSetAlpha(hbp, None, 255);
-                let _ = EndBufferedPaint(hbp, true);
-            }
-            let _ = EndPaint(hwnd, &ps);
-            return LRESULT(0);
+    if msg == WM_PAINT && prev_proc.is_some() && parent_mica_active(hwnd) {
+        let mut ps = PAINTSTRUCT::default();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        let mut client = RECT::default();
+        let _ = GetClientRect(hwnd, &mut client);
+        let mut buf_dc = HDC::default();
+        let hbp = BeginBufferedPaint(hdc, &client, BPBF_TOPDOWNDIB, None, &mut buf_dc);
+        let target_dc = if hbp != 0 { buf_dc } else { hdc };
+        CallWindowProcW(
+            prev_proc,
+            hwnd,
+            WM_ERASEBKGND,
+            WPARAM(target_dc.0 as usize),
+            LPARAM(0),
+        );
+        CallWindowProcW(
+            prev_proc,
+            hwnd,
+            WM_PRINTCLIENT,
+            WPARAM(target_dc.0 as usize),
+            LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize),
+        );
+        if hbp != 0 {
+            let _ = BufferedPaintSetAlpha(hbp, None, 255);
+            let _ = EndBufferedPaint(hbp, true);
         }
+        let _ = EndPaint(hwnd, &ps);
+        return LRESULT(0);
     }
 
-    if prev_proc.is_some() {
-        CallWindowProcW(prev_proc, hwnd, msg, wparam, lparam)
-    } else {
-        DefWindowProcW(hwnd, msg, wparam, lparam)
+    let result = call_subclass_prev(prev_proc, hwnd, msg, wparam, lparam);
+    if is_edit_direct_dc_message(msg) && parent_mica_active(hwnd) {
+        let _ = InvalidateRect(hwnd, None, false);
     }
-}
-
-unsafe fn install_edit_mica_subclass(hwnd: HWND) {
-    let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, edit_mica_wnd_proc as *const () as isize);
-    if prev != 0 {
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, prev);
-    }
+    result
 }
 
 pub(crate) unsafe extern "system" fn settings_wnd_proc(
@@ -1590,13 +1599,7 @@ pub(crate) unsafe extern "system" fn settings_wnd_proc(
                 return LRESULT(state.card_brush.0 as isize);
             }
             if msg == WM_CTLCOLORSTATIC {
-                let fg = if ctrl_id == ID_WARNING as i32 {
-                    state.palette.warning_fg
-                } else if ctrl_id == ID_HELPER as i32 {
-                    state.palette.muted_fg
-                } else {
-                    state.palette.text_fg
-                };
+                let fg = static_text_color(ctrl_id as usize, state.palette);
                 SetTextColor(hdc, rgb_to_colorref(fg));
                 SetBkColor(hdc, rgb_to_colorref(state.palette.card_bg));
                 SetBkMode(hdc, TRANSPARENT);
@@ -2152,7 +2155,7 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
         96,
         32,
         ID_CLOSE,
-        FontRole::Section,
+        FontRole::ButtonPrimary,
     );
 
     specs
@@ -2264,6 +2267,22 @@ impl Drop for CachedCardSurface {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ButtonInteractionState {
+    hovered_button: Option<HWND>,
+    capturing_hotkey: Option<HWND>,
+}
+
+impl ButtonInteractionState {
+    fn clear_hover(&mut self) -> Option<HWND> {
+        self.hovered_button.take()
+    }
+
+    fn clear_all(&mut self) -> (Option<HWND>, Option<HWND>) {
+        (self.hovered_button.take(), self.capturing_hotkey.take())
+    }
+}
+
 struct SettingsThemeState {
     mode: ThemeMode,
     palette: ThemePalette,
@@ -2271,8 +2290,7 @@ struct SettingsThemeState {
     card_brush: HBRUSH,
     mica_active: bool,
     dpi: f32,
-    hovered_button: Option<HWND>,
-    capturing_hotkey: Option<HWND>,
+    interaction: ButtonInteractionState,
     outside_card_statics: Vec<HWND>,
     card_surface: Option<CachedCardSurface>,
     pending_dpi: Option<(f32, RECT)>,
@@ -2293,6 +2311,15 @@ impl Drop for SettingsThemeState {
 }
 
 impl SettingsThemeState {
+    fn render_theme(&self) -> RenderTheme<'_> {
+        RenderTheme {
+            dpi: self.dpi,
+            mode: self.mode,
+            palette: &self.palette,
+            mica_active: self.mica_active,
+        }
+    }
+
     unsafe fn background_brush(&self) -> HBRUSH {
         if self.mica_active {
             HBRUSH(GetStockObject(BLACK_BRUSH).0)
@@ -2318,13 +2345,7 @@ impl SettingsThemeState {
         };
         if needs_rebuild {
             self.card_surface = None;
-            let pixmap = render_cards_pixmap(
-                width as u32,
-                height as u32,
-                self.dpi,
-                self.palette,
-                self.mica_active,
-            )?;
+            let pixmap = render_cards_pixmap(width as u32, height as u32, self.render_theme())?;
             let mem_dc = CreateCompatibleDC(hdc);
             if mem_dc.is_invalid() {
                 return None;
@@ -2495,9 +2516,9 @@ impl SettingsDialog {
                         let font = fonts.for_role(spec.font_role);
                         SendMessageW(control, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
                         if spec.kind == ControlKind::Button {
-                            install_button_hover_subclass(control);
+                            install_userdata_subclass(control, button_hover_wnd_proc);
                         } else if spec.kind == ControlKind::Edit {
-                            install_edit_mica_subclass(control);
+                            install_userdata_subclass(control, edit_mica_wnd_proc);
                         } else if spec.kind == ControlKind::Static && !is_inside_any_card(spec.y) {
                             outside_card_statics.push(control);
                         }
@@ -2539,8 +2560,8 @@ impl SettingsDialog {
             }
 
             if let Some(error) = creation_error.borrow_mut().take() {
-                fonts.delete();
                 let _ = DestroyWindow(hwnd);
+                fonts.delete();
                 return Err(error);
             }
 
@@ -2585,8 +2606,7 @@ impl SettingsDialog {
                 card_brush: initial_card_brush,
                 mica_active: false,
                 dpi,
-                hovered_button: None,
-                capturing_hotkey: None,
+                interaction: ButtonInteractionState::default(),
                 outside_card_statics,
                 card_surface: None,
                 pending_dpi: None,
@@ -2636,8 +2656,8 @@ impl SettingsDialog {
         unsafe {
             let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut SettingsThemeState;
             if !ptr.is_null() {
-                let prev = (*ptr).capturing_hotkey;
-                (*ptr).capturing_hotkey = target;
+                let prev = (*ptr).interaction.capturing_hotkey;
+                (*ptr).interaction.capturing_hotkey = target;
                 if let Some(old) = prev {
                     if prev != target {
                         let _ = InvalidateRect(old, None, false);
@@ -2645,6 +2665,27 @@ impl SettingsDialog {
                 }
                 if let Some(new_hwnd) = target {
                     let _ = InvalidateRect(new_hwnd, None, false);
+                }
+            }
+        }
+    }
+
+    fn clear_interaction_visuals(&self, clear_capture: bool) {
+        unsafe {
+            let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut SettingsThemeState;
+            if !ptr.is_null() {
+                let (prev_hovered, prev_capturing) = if clear_capture {
+                    (*ptr).interaction.clear_all()
+                } else {
+                    ((*ptr).interaction.clear_hover(), None)
+                };
+                if let Some(hwnd) = prev_hovered {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                if let Some(hwnd) = prev_capturing {
+                    if Some(hwnd) != prev_hovered {
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
                 }
             }
         }
@@ -2921,9 +2962,9 @@ impl SettingsDialog {
             if index.0 >= 0 {
                 self.draft.tap_effect = TapEffect::from_index(index.0 as u8);
             }
-            let slider = SendMessageW(self.size_slider, 1024u32, WPARAM(0), LPARAM(0));
+            let slider = SendMessageW(self.size_slider, TBM_GETPOS, WPARAM(0), LPARAM(0));
             self.draft.scale_pct = (slider.0 as u32).clamp(50, 200);
-            let slider = SendMessageW(self.volume_slider, 1024u32, WPARAM(0), LPARAM(0));
+            let slider = SendMessageW(self.volume_slider, TBM_GETPOS, WPARAM(0), LPARAM(0));
             self.draft.volume = (slider.0 as u8).clamp(0, 100);
         }
         Self::set_text(self.size_label, &format!("{}%", self.draft.scale_pct));
@@ -3025,7 +3066,7 @@ impl SettingsDialog {
         self.capturing = None;
         self.capture_mods = Modifiers::default();
         HOTKEY_CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
-        self.set_capturing_visual(None);
+        self.clear_interaction_visuals(true);
         self.set_warning("");
         self.sync_controls();
     }
@@ -3247,6 +3288,7 @@ impl SettingsDialog {
     }
 
     pub(crate) fn show(&mut self) {
+        self.clear_interaction_visuals(false);
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOW);
             let _ = SetForegroundWindow(self.hwnd);
@@ -3254,8 +3296,11 @@ impl SettingsDialog {
         }
     }
 
-    pub(crate) fn close(&self) {
+    pub(crate) fn close(&mut self) {
+        self.capturing = None;
+        self.capture_mods = Modifiers::default();
         HOTKEY_CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
+        self.clear_interaction_visuals(true);
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
@@ -3274,13 +3319,18 @@ impl Drop for SettingsDialog {
     fn drop(&mut self) {
         HOTKEY_CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
         unsafe {
-            let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut SettingsThemeState;
-            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+            let ptr = if !self.hwnd.0.is_null() {
+                let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut SettingsThemeState;
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                let _ = DestroyWindow(self.hwnd);
+                ptr
+            } else {
+                std::ptr::null_mut()
+            };
             if !ptr.is_null() {
                 drop(Box::from_raw(ptr));
             }
             self.fonts.delete();
-            let _ = DestroyWindow(self.hwnd);
             if !self.hwnd.0.is_null() {
                 let _ = BufferedPaintUnInit();
             }
@@ -3472,6 +3522,56 @@ mod tests {
         assert!(!dialog.is_capture_target(other), "not a hotkey button");
         dialog.capturing = None;
         assert!(!dialog.is_capture_target(target));
+    }
+
+    #[test]
+    fn interaction_state_clears_stale_hover_on_show_and_all_on_close_or_reset() {
+        let close_btn = HWND(0x1001 as *mut _);
+        let hotkey_btn = HWND(0x1002 as *mut _);
+        let mut state = ButtonInteractionState {
+            hovered_button: Some(close_btn),
+            capturing_hotkey: Some(hotkey_btn),
+        };
+
+        // Re-showing clears any stale hover without touching capture state.
+        assert_eq!(state.clear_hover(), Some(close_btn));
+        assert_eq!(state.hovered_button, None);
+        assert_eq!(state.capturing_hotkey, Some(hotkey_btn));
+
+        // Closing or resetting clears both hover and capture visuals.
+        state.hovered_button = Some(close_btn);
+        assert_eq!(state.clear_all(), (Some(close_btn), Some(hotkey_btn)));
+        assert_eq!(state.hovered_button, None);
+        assert_eq!(state.capturing_hotkey, None);
+    }
+
+    #[test]
+    fn edit_direct_dc_messages_trigger_mica_invalidation_while_lifecycle_messages_do_not() {
+        for msg in [
+            WM_CHAR,
+            WM_KEYDOWN,
+            WM_KEYUP,
+            WM_LBUTTONDOWN,
+            WM_LBUTTONUP,
+            WM_MOUSEMOVE,
+            WM_SETFOCUS,
+            WM_KILLFOCUS,
+            WM_PASTE,
+            WM_CUT,
+            WM_UNDO,
+            EM_SETSEL,
+        ] {
+            assert!(
+                is_edit_direct_dc_message(msg),
+                "message {msg} can paint via direct GetDC and must trigger invalidation under Mica"
+            );
+        }
+        for msg in [WM_PAINT, WM_ERASEBKGND, WM_NCDESTROY, WM_GETTEXT] {
+            assert!(
+                !is_edit_direct_dc_message(msg),
+                "message {msg} must not trigger extra invalidation"
+            );
+        }
     }
 
     #[test]
@@ -3686,6 +3786,10 @@ mod tests {
             "Segoe UI Variable Text"
         );
         assert_eq!(
+            resolve_font_face(FontRole::ButtonPrimary, true, true),
+            "Segoe UI Variable Text"
+        );
+        assert_eq!(
             resolve_font_face(FontRole::Body, true, true),
             "Segoe UI Variable Text"
         );
@@ -3693,6 +3797,10 @@ mod tests {
         assert_eq!(resolve_font_face(FontRole::Title, false, false), "Segoe UI");
         assert_eq!(
             resolve_font_face(FontRole::Section, false, false),
+            "Segoe UI"
+        );
+        assert_eq!(
+            resolve_font_face(FontRole::ButtonPrimary, false, false),
             "Segoe UI"
         );
         assert_eq!(resolve_font_face(FontRole::Body, false, false), "Segoe UI");
@@ -3708,10 +3816,12 @@ mod tests {
     fn font_specs_scale_negative_em_heights_and_weights_by_role() {
         assert_eq!(font_spec(FontRole::Title, 1.0), (-24, 600));
         assert_eq!(font_spec(FontRole::Section, 1.0), (-13, 600));
+        assert_eq!(font_spec(FontRole::ButtonPrimary, 1.0), (-13, 600));
         assert_eq!(font_spec(FontRole::Body, 1.0), (-14, 400));
 
         assert_eq!(font_spec(FontRole::Title, 1.5), (-36, 600));
         assert_eq!(font_spec(FontRole::Section, 1.5), (-20, 600));
+        assert_eq!(font_spec(FontRole::ButtonPrimary, 1.5), (-20, 600));
         assert_eq!(font_spec(FontRole::Body, 1.5), (-21, 400));
     }
 
@@ -3992,7 +4102,7 @@ mod tests {
             );
         }
         let close = specs.iter().find(|s| s.id == ID_CLOSE).unwrap();
-        assert_eq!(close.font_role, FontRole::Section);
+        assert_eq!(close.font_role, FontRole::ButtonPrimary);
 
         for spec in specs.iter().filter(|s| s.kind == ControlKind::Trackbar) {
             assert_ne!(
@@ -4034,9 +4144,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn edit_text_color_is_muted_in_standard_themes_and_full_text_in_high_contrast() {
-        let sys = crate::theme::SystemColors {
+    fn test_system_colors() -> crate::theme::SystemColors {
+        crate::theme::SystemColors {
             window: (0, 0, 0),
             window_text: (255, 255, 0),
             btn_face: (16, 16, 16),
@@ -4044,7 +4153,21 @@ mod tests {
             highlight: (26, 235, 255),
             highlight_text: (0, 0, 0),
             gray_text: (63, 242, 63),
-        };
+        }
+    }
+
+    #[test]
+    fn static_text_color_maps_warning_helper_and_standard_labels() {
+        let light =
+            crate::theme::palette_for_mode(ThemeMode::Light, test_system_colors(), (0, 103, 192));
+        assert_eq!(static_text_color(ID_WARNING, light), light.warning_fg);
+        assert_eq!(static_text_color(ID_HELPER, light), light.muted_fg);
+        assert_eq!(static_text_color(0, light), light.text_fg);
+    }
+
+    #[test]
+    fn edit_text_color_is_muted_in_standard_themes_and_full_text_in_high_contrast() {
+        let sys = test_system_colors();
         let light = crate::theme::palette_for_mode(ThemeMode::Light, sys, (0, 103, 192));
         let dark = crate::theme::palette_for_mode(ThemeMode::Dark, sys, (96, 205, 255));
         let hc = crate::theme::palette_for_mode(ThemeMode::HighContrast, sys, (0, 0, 0));
@@ -4062,22 +4185,18 @@ mod tests {
 
     #[test]
     fn cards_pixmap_is_transparent_in_mica_margins_and_opaque_inside_cards() {
-        let sys = crate::theme::SystemColors {
-            window: (0, 0, 0),
-            window_text: (255, 255, 0),
-            btn_face: (16, 16, 16),
-            btn_text: (0, 255, 255),
-            highlight: (26, 235, 255),
-            highlight_text: (0, 0, 0),
-            gray_text: (63, 242, 63),
+        let light =
+            crate::theme::palette_for_mode(ThemeMode::Light, test_system_colors(), (0, 103, 192));
+        let theme = RenderTheme {
+            dpi: 1.0,
+            mode: ThemeMode::Light,
+            palette: &light,
+            mica_active: true,
         };
-        let light = crate::theme::palette_for_mode(ThemeMode::Light, sys, (0, 103, 192));
         let pixmap = render_cards_pixmap(
             SETTINGS_CLIENT_WIDTH as u32,
             SETTINGS_CLIENT_HEIGHT as u32,
-            1.0,
-            light,
-            true,
+            theme,
         )
         .expect("card pixmap");
 
@@ -4126,22 +4245,18 @@ mod tests {
 
     #[test]
     fn cards_pixmap_fills_solid_window_bg_when_mica_is_inactive_and_respects_high_contrast() {
-        let sys = crate::theme::SystemColors {
-            window: (0, 0, 0),
-            window_text: (255, 255, 0),
-            btn_face: (16, 16, 16),
-            btn_text: (0, 255, 255),
-            highlight: (26, 235, 255),
-            highlight_text: (0, 0, 0),
-            gray_text: (63, 242, 63),
-        };
+        let sys = test_system_colors();
         let hc = crate::theme::palette_for_mode(ThemeMode::HighContrast, sys, (255, 0, 255));
+        let theme = RenderTheme {
+            dpi: 1.0,
+            mode: ThemeMode::HighContrast,
+            palette: &hc,
+            mica_active: false,
+        };
         let pixmap = render_cards_pixmap(
             SETTINGS_CLIENT_WIDTH as u32,
             SETTINGS_CLIENT_HEIGHT as u32,
-            1.0,
-            hc,
-            false,
+            theme,
         )
         .expect("HC card pixmap");
 
@@ -4188,15 +4303,7 @@ mod tests {
 
     #[test]
     fn button_style_selects_colors_across_roles_states_and_themes() {
-        let sys = crate::theme::SystemColors {
-            window: (0, 0, 0),
-            window_text: (255, 255, 0),
-            btn_face: (16, 16, 16),
-            btn_text: (0, 255, 255),
-            highlight: (26, 235, 255),
-            highlight_text: (0, 0, 0),
-            gray_text: (63, 242, 63),
-        };
+        let sys = test_system_colors();
         let light = crate::theme::palette_for_mode(ThemeMode::Light, sys, (0, 103, 192));
         let dark = crate::theme::palette_for_mode(ThemeMode::Dark, sys, (96, 205, 255));
         let hc = crate::theme::palette_for_mode(ThemeMode::HighContrast, sys, (0, 0, 0));
@@ -4273,27 +4380,22 @@ mod tests {
 
     #[test]
     fn button_pixmap_preserves_alpha_over_mica_and_opaque_surfaces() {
-        let sys = crate::theme::SystemColors {
-            window: (0, 0, 0),
-            window_text: (255, 255, 0),
-            btn_face: (16, 16, 16),
-            btn_text: (0, 255, 255),
-            highlight: (26, 235, 255),
-            highlight_text: (0, 0, 0),
-            gray_text: (63, 242, 63),
+        let light =
+            crate::theme::palette_for_mode(ThemeMode::Light, test_system_colors(), (0, 103, 192));
+        let theme = RenderTheme {
+            dpi: 1.0,
+            mode: ThemeMode::Light,
+            palette: &light,
+            mica_active: true,
         };
-        let light = crate::theme::palette_for_mode(ThemeMode::Light, sys, (0, 103, 192));
 
         // Secondary button at rest over Mica has fully transparent background.
         let sec_rest = render_button_pixmap(
             136,
             32,
-            1.0,
             ButtonRole::Secondary,
             ButtonVisualState::default(),
-            ThemeMode::Light,
-            light,
-            true,
+            theme,
         )
         .unwrap();
         assert_eq!(pixmap_rgba(&sec_rest, 68, 16), (0, 0, 0, 0));
@@ -4302,15 +4404,12 @@ mod tests {
         let sec_hov = render_button_pixmap(
             136,
             32,
-            1.0,
             ButtonRole::Secondary,
             ButtonVisualState {
                 hovered: true,
                 ..Default::default()
             },
-            ThemeMode::Light,
-            light,
-            true,
+            theme,
         )
         .unwrap();
         assert_eq!(
@@ -4328,12 +4427,9 @@ mod tests {
         let primary = render_button_pixmap(
             96,
             32,
-            1.0,
             ButtonRole::Primary,
             ButtonVisualState::default(),
-            ThemeMode::Light,
-            light,
-            true,
+            theme,
         )
         .unwrap();
         assert_eq!(
@@ -4346,12 +4442,9 @@ mod tests {
         let keycap = render_button_pixmap(
             180,
             30,
-            1.0,
             ButtonRole::Keycap,
             ButtonVisualState::default(),
-            ThemeMode::Light,
-            light,
-            true,
+            theme,
         )
         .unwrap();
         assert_eq!(
@@ -4373,85 +4466,158 @@ mod tests {
     }
 
     #[test]
-    fn trackbar_channel_pixmap_is_opaque_and_splits_accent_and_track_bg() {
-        let sys = crate::theme::SystemColors {
-            window: (0, 0, 0),
-            window_text: (255, 255, 0),
-            btn_face: (16, 16, 16),
-            btn_text: (0, 255, 255),
-            highlight: (26, 235, 255),
-            highlight_text: (0, 0, 0),
-            gray_text: (63, 242, 63),
-        };
+    fn single_pass_trackbar_pixmap_draws_channel_accent_thumb_and_optional_focus_ring_opaquely() {
+        let sys = test_system_colors();
         let dark = crate::theme::palette_for_mode(ThemeMode::Dark, sys, (96, 205, 255));
-        let pixmap =
-            render_trackbar_channel_pixmap(188, 24, 1.0, 0.5, ThemeMode::Dark, dark).unwrap();
-
-        // Every pixel of the channel surface must have opaque alpha == 255.
-        assert!(pixmap.data().as_chunks::<4>().0.iter().all(|p| p[3] == 255));
-        // Top margin is opaque card_bg.
-        assert_eq!(
-            pixmap_rgba(&pixmap, 94, 1),
-            (dark.card_bg.0, dark.card_bg.1, dark.card_bg.2, 255)
-        );
-        // Left of midpoint along center row is accent; right of midpoint is track_bg.
-        assert_eq!(
-            pixmap_rgba(&pixmap, 40, 12),
-            (dark.accent.0, dark.accent.1, dark.accent.2, 255)
-        );
-        assert_eq!(
-            pixmap_rgba(&pixmap, 148, 12),
-            (dark.track_bg.0, dark.track_bg.1, dark.track_bg.2, 255)
-        );
-    }
-
-    #[test]
-    fn trackbar_thumb_pixmap_is_opaque_and_uses_theme_and_high_contrast_colors() {
-        let sys = crate::theme::SystemColors {
-            window: (0, 0, 0),
-            window_text: (255, 255, 0),
-            btn_face: (16, 16, 16),
-            btn_text: (0, 255, 255),
-            highlight: (26, 235, 255),
-            highlight_text: (0, 0, 0),
-            gray_text: (63, 242, 63),
-        };
         let light = crate::theme::palette_for_mode(ThemeMode::Light, sys, (0, 103, 192));
         let hc = crate::theme::palette_for_mode(ThemeMode::HighContrast, sys, (0, 0, 0));
 
-        let thumb = render_trackbar_pixmap(
+        let dark_theme = RenderTheme {
+            dpi: 1.0,
+            mode: ThemeMode::Dark,
+            palette: &dark,
+            mica_active: true,
+        };
+        let unfocused = render_trackbar_pixmap(
             188,
             24,
-            1.0,
             0.5,
+            None,
             TrackbarThumbState::default(),
-            ThemeMode::Light,
-            light,
+            dark_theme,
         )
         .unwrap();
-        assert!(thumb.data().as_chunks::<4>().0.iter().all(|p| p[3] == 255));
-        // Midpoint thumb center dot is accent.
+
+        // Every pixel must have opaque alpha == 255.
+        assert!(unfocused
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| p[3] == 255));
+        // Top margin is opaque card_bg (no focus ring when unfocused).
         assert_eq!(
-            pixmap_rgba(&thumb, 94, 12),
-            (light.accent.0, light.accent.1, light.accent.2, 255)
+            pixmap_rgba(&unfocused, 94, 0),
+            (dark.card_bg.0, dark.card_bg.1, dark.card_bg.2, 255)
         );
-        // Corner outside the track and thumb is opaque card_bg.
+        // Channel left of thumb is accent; right of thumb is track_bg; thumb center is accent.
         assert_eq!(
-            pixmap_rgba(&thumb, 0, 0),
+            pixmap_rgba(&unfocused, 40, 12),
+            (dark.accent.0, dark.accent.1, dark.accent.2, 255)
+        );
+        assert_eq!(
+            pixmap_rgba(&unfocused, 148, 12),
+            (dark.track_bg.0, dark.track_bg.1, dark.track_bg.2, 255)
+        );
+        assert_eq!(
+            pixmap_rgba(&unfocused, 94, 12),
+            (dark.accent.0, dark.accent.1, dark.accent.2, 255)
+        );
+
+        // When native TBM_GETTHUMBRECT is provided, thumb and accent fill align with its center.
+        let thumb_rc = RECT {
+            left: 115,
+            top: 2,
+            right: 125,
+            bottom: 22,
+        };
+        let aligned = render_trackbar_pixmap(
+            188,
+            24,
+            0.5,
+            Some(thumb_rc),
+            TrackbarThumbState::default(),
+            dark_theme,
+        )
+        .unwrap();
+        assert!(aligned
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| p[3] == 255));
+        assert_eq!(
+            pixmap_rgba(&aligned, 120, 12),
+            (dark.accent.0, dark.accent.1, dark.accent.2, 255)
+        );
+        // Pixel at x=104 (between old midpoint 94 and thumb left edge ~111.5) is now accent fill.
+        assert_eq!(
+            pixmap_rgba(&aligned, 104, 12),
+            (dark.accent.0, dark.accent.1, dark.accent.2, 255)
+        );
+
+        // Focused with show_focus_rect draws crisp opaque focus indicator without zeroing alpha.
+        let light_theme = RenderTheme {
+            dpi: 1.0,
+            mode: ThemeMode::Light,
+            palette: &light,
+            mica_active: true,
+        };
+        let focused = render_trackbar_pixmap(
+            188,
+            24,
+            0.5,
+            None,
+            TrackbarThumbState {
+                focused: true,
+                show_focus_rect: true,
+                ..Default::default()
+            },
+            light_theme,
+        )
+        .unwrap();
+        assert!(focused
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| p[3] == 255));
+        assert_eq!(
+            pixmap_rgba(&focused, 94, 0),
+            (light.text_fg.0, light.text_fg.1, light.text_fg.2, 255)
+        );
+        assert_eq!(
+            pixmap_rgba(&focused, 0, 0),
             (light.card_bg.0, light.card_bg.1, light.card_bg.2, 255)
         );
 
+        // Focused with UISF_HIDEFOCUS suppressed does not draw the outer focus rectangle.
+        let focused_hidden = render_trackbar_pixmap(
+            188,
+            24,
+            0.5,
+            None,
+            TrackbarThumbState {
+                focused: true,
+                show_focus_rect: false,
+                ..Default::default()
+            },
+            light_theme,
+        )
+        .unwrap();
+        assert_eq!(
+            pixmap_rgba(&focused_hidden, 94, 0),
+            (light.card_bg.0, light.card_bg.1, light.card_bg.2, 255)
+        );
+
+        // High Contrast keeps opaque pixels and maps thumb/focus to system colors.
+        let hc_theme = RenderTheme {
+            dpi: 1.0,
+            mode: ThemeMode::HighContrast,
+            palette: &hc,
+            mica_active: false,
+        };
         let hc_thumb = render_trackbar_pixmap(
             188,
             24,
-            1.0,
             0.5,
+            None,
             TrackbarThumbState {
                 focused: true,
+                show_focus_rect: true,
                 ..Default::default()
             },
-            ThemeMode::HighContrast,
-            hc,
+            hc_theme,
         )
         .unwrap();
         assert!(hc_thumb
@@ -4463,6 +4629,10 @@ mod tests {
         assert_eq!(
             pixmap_rgba(&hc_thumb, 94, 12),
             (sys.highlight.0, sys.highlight.1, sys.highlight.2, 255)
+        );
+        assert_eq!(
+            pixmap_rgba(&hc_thumb, 94, 0),
+            (sys.window_text.0, sys.window_text.1, sys.window_text.2, 255)
         );
     }
 }

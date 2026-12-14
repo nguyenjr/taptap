@@ -278,8 +278,8 @@ const WM_APP_DWMCOLORIZATIONCOLORCHANGED: u32 = WM_APP + WM_DWMCOLORIZATIONCOLOR
 
 /// Whether a queued message should trigger a live Windows Theme and system
 /// accent reload. Top-level window procedures receive these broadcasts via
-/// `SendMessage` rather than the thread queue, so `wnd_proc` and
-/// `settings_wnd_proc` forward them as `WM_APP + msg`.
+/// `SendMessage` rather than the thread queue, so `settings_wnd_proc` forwards
+/// them as `WM_APP + msg`.
 fn is_theme_change_message(message: u32) -> bool {
     matches!(
         message,
@@ -301,12 +301,6 @@ unsafe extern "system" fn wnd_proc(
     if msg == WM_DPICHANGED {
         let _ = PostMessageW(hwnd, WM_APP + WM_DPICHANGED, wparam, LPARAM(0));
         return LRESULT(0);
-    }
-    if matches!(
-        msg,
-        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED
-    ) {
-        let _ = PostMessageW(hwnd, WM_APP + msg, WPARAM(0), LPARAM(0));
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
