@@ -42,7 +42,7 @@ Both effects scatter in every direction, and Combo Heat grows their count, size,
 - **Single-instance enforcement** — a global OS mutex guarantees only one instance runs.
 - **Per-monitor DPI scaling** — keeps the hand correctly sized on mixed-DPI displays.
 - **Persisted settings** — hand size, tap effect, click sound, and volume survive restarts.
-- **Settings window** — configure Hand Style, Hand Size, Tap Effect, Click Sound, Volume and global hotkeys with live previews.
+- **Settings window** — Windows 11-inspired four-card layout (**Hand**, **Tap Effect**, **Sound**, **Global Hotkeys**) with Light, Dark, and High Contrast Windows Themes, live system accent color, Windows 11 Mica backdrop (solid fallback on Windows 10), hover tooltips, and live previews.
 
 ---
 
@@ -50,7 +50,7 @@ Both effects scatter in every direction, and Combo Heat grows their count, size,
 
 These are the default bindings; each can be changed in the Settings window.
 
-| Shortcut | Action |
+| Global Hotkey | Action |
 | --- | --- |
 | `Ctrl + Shift + P` | Toggle the overlay Active / Inactive (restores the system cursor) |
 | `Ctrl + Shift + M` | Toggle Presentation Mode (blocks left and right clicks while keeping animation and sound) |
