@@ -320,7 +320,7 @@ pub(crate) fn control_tooltip_text(id: usize) -> Option<&'static str> {
         ID_VOLUME_LABEL => Some("Type a Volume percentage (0%–100%) and press Enter."),
         ID_RESTORE_DEFAULTS => Some("Reset all settings and Global Hotkeys to their defaults."),
         ID_CLOSE => Some("Save changes and close Settings."),
-        _ if hotkey_index(id).is_some() => Some("Click a hotkey to change it."),
+        _ if hotkey_index(id).is_some() => Some("Click a Global Hotkey to change it."),
         _ => None,
     }
 }
@@ -2286,7 +2286,7 @@ pub(crate) const CARD_SECTIONS: [CardSectionLayout; 4] = [
     CardSectionLayout::new("Hand", 60, 84, 2),
     CardSectionLayout::new("Tap Effect", 180, 204, 1),
     CardSectionLayout::new("Sound", 258, 282, 2),
-    CardSectionLayout::new("Hotkeys", 378, 402, HOTKEYS_REGISTRY.len()),
+    CardSectionLayout::new("Global Hotkeys", 378, 402, HOTKEYS_REGISTRY.len()),
 ];
 
 pub(crate) const ID_CLOSE: usize = 2001;
@@ -4472,7 +4472,7 @@ mod tests {
             ("Hand", 2usize),
             ("Tap Effect", 1),
             ("Sound", 2),
-            ("Hotkeys", HOTKEYS_REGISTRY.len()),
+            ("Global Hotkeys", HOTKEYS_REGISTRY.len()),
         ];
         for (section, (title, rows)) in CARD_SECTIONS.iter().zip(expected) {
             assert_eq!(section.title, title);
@@ -4541,7 +4541,7 @@ mod tests {
             .collect();
         assert_eq!(
             section_headers,
-            vec!["Hand", "Tap Effect", "Sound", "Hotkeys"]
+            vec!["Hand", "Tap Effect", "Sound", "Global Hotkeys"]
         );
 
         // User-visible copy follows GLOSSARY.md (never says "shortcut").
@@ -4560,8 +4560,8 @@ mod tests {
         assert!(
             specs
                 .iter()
-                .all(|spec| spec.text != "Click a hotkey to change it."),
-            "hotkey instructions belong in the hover tooltip, not a static label"
+                .all(|spec| spec.text != "Click a Global Hotkey to change it."),
+            "Global Hotkey instructions belong in the hover tooltip, not a static label"
         );
         assert!(
             specs
