@@ -2,7 +2,7 @@
 //! message routing that turns them into `Event`s.
 
 use crate::hand_art::{HandStyle, HAND_STYLES};
-use crate::platform::{hotkey_binding, Event, Hotkey, HOTKEYS_REGISTRY};
+use crate::platform::{hotkey_binding, hotkey_from_id, Event, Hotkey, HOTKEYS_REGISTRY};
 use crate::settings::{
     format_hotkey_spec, format_modifiers, modifier_flag_for_key, HotkeyMap, HotkeySpec, Modifiers,
     Settings, SoundPreset, CLICK_SOUNDS, MODIFIER_KEYS,
@@ -3306,7 +3306,7 @@ impl SettingsDialog {
     }
 
     pub(crate) fn finish_capture(&mut self, vk: u32) -> Option<Event> {
-        let hotkey = self.capturing?;
+        self.capturing?;
         let mut mods = self.capture_mods;
         unsafe {
             for (key, flag) in MODIFIER_KEYS {
@@ -3315,7 +3315,11 @@ impl SettingsDialog {
                 }
             }
         }
-        let spec = HotkeySpec::new(mods.bits(), vk);
+        self.finish_capture_spec(HotkeySpec::new(mods.bits(), vk))
+    }
+
+    pub(crate) fn finish_capture_spec(&mut self, spec: HotkeySpec) -> Option<Event> {
+        let hotkey = self.capturing?;
         self.capturing = None;
         self.capture_mods = Modifiers::default();
         HOTKEY_CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
@@ -3337,6 +3341,9 @@ impl SettingsDialog {
 
     pub(crate) fn restore_defaults(&mut self) -> Event {
         self.draft = Settings::default();
+        self.capturing = None;
+        self.capture_mods = Modifiers::default();
+        HOTKEY_CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
         self.set_capturing_visual(None);
         self.set_warning("");
         self.sync_controls();
@@ -3735,6 +3742,16 @@ impl SettingsDialog {
 
         if msg.message == WM_CLOSE && msg.hwnd == self.hwnd {
             return SettingsMessage::Event(self.commit_and_close());
+        }
+
+        if msg.message == WM_HOTKEY && self.capturing.is_some() {
+            if let Some(pressed) = hotkey_from_id(msg.wParam.0 as i32) {
+                let spec = self.draft.hotkeys.spec(pressed);
+                return match self.finish_capture_spec(spec) {
+                    Some(event) => SettingsMessage::Event(event),
+                    None => SettingsMessage::Handled,
+                };
+            }
         }
 
         if msg.message == WM_KEYDOWN
@@ -5294,5 +5311,67 @@ mod tests {
         }
         assert_eq!(control_tooltip_text(0), None);
         assert_eq!(control_tooltip_text(ID_WARNING), None);
+    }
+
+    #[test]
+    fn wm_hotkey_during_capture_finishes_instead_of_getting_stuck() {
+        let mut dialog = SettingsDialog {
+            hwnd: HWND::default(),
+            draft: Settings::default(),
+            style_combo: HWND::default(),
+            sound_combo: HWND::default(),
+            effect_combo: HWND::default(),
+            hotkey_items: Vec::new(),
+            tooltip: HWND::default(),
+            controls: Vec::new(),
+            child_hwnds: Vec::new(),
+            tab_order: Vec::new(),
+            size_slider: HWND::default(),
+            volume_slider: HWND::default(),
+            size_label: HWND::default(),
+            volume_label: HWND::default(),
+            warning: HWND::default(),
+            fonts: SettingsFonts::default(),
+            capturing: None,
+            capture_mods: Modifiers::default(),
+        };
+
+        // Outside capture, WM_HOTKEY is ignored by the dialog.
+        let toggle_id = HOTKEYS_REGISTRY[0].id as usize;
+        let hotkey_msg = MSG {
+            message: WM_HOTKEY,
+            wParam: WPARAM(toggle_id),
+            ..Default::default()
+        };
+        assert!(matches!(
+            dialog.handle_message(hotkey_msg),
+            SettingsMessage::Ignored
+        ));
+
+        // Re-capturing the same hotkey via WM_HOTKEY commits and clears capture.
+        dialog.capturing = Some(Hotkey::ToggleActive);
+        HOTKEY_CAPTURE_ACTIVE.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            dialog.handle_message(hotkey_msg),
+            SettingsMessage::Event(Event::SettingsChanged(_))
+        ));
+        assert_eq!(dialog.capturing, None);
+        assert!(!HOTKEY_CAPTURE_ACTIVE.load(Ordering::SeqCst));
+
+        // Pressing a different registered hotkey via WM_HOTKEY exits capture with Handled (conflict).
+        let pres_id = HOTKEYS_REGISTRY[1].id as usize;
+        let conflict_msg = MSG {
+            message: WM_HOTKEY,
+            wParam: WPARAM(pres_id),
+            ..Default::default()
+        };
+        dialog.capturing = Some(Hotkey::ToggleActive);
+        HOTKEY_CAPTURE_ACTIVE.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            dialog.handle_message(conflict_msg),
+            SettingsMessage::Handled
+        ));
+        assert_eq!(dialog.capturing, None);
+        assert!(!HOTKEY_CAPTURE_ACTIVE.load(Ordering::SeqCst));
     }
 }
