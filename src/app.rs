@@ -3,6 +3,8 @@ use crate::platform::{Effect, Event, Hotkey, MenuAction, NotifyKind, Platform};
 use crate::settings::{HotkeyMap, Settings};
 use std::sync::Arc;
 
+pub(crate) const MESSAGE_LOOP_FAILED_MESSAGE: &str = "The message loop failed.";
+
 pub struct App {
     state: Arc<OverlayState>,
     quit: bool,
@@ -105,7 +107,7 @@ impl App {
                 self.shutdown(platform, true);
             }
             Event::MessageLoopFailed => {
-                self.report_failure("The message loop failed.".to_string(), platform);
+                self.report_failure(MESSAGE_LOOP_FAILED_MESSAGE.to_string(), platform);
                 self.shutdown(platform, true);
             }
             Event::Shutdown => self.shutdown(platform, false),

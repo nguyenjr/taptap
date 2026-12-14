@@ -19,15 +19,16 @@ pub struct OverlayStateSnapshot {
 
 impl Default for OverlayStateSnapshot {
     fn default() -> Self {
+        let settings = Settings::default();
         Self {
             active: true,
             presentation: false,
-            scale_pct: 100,
-            hand_style: HandStyle::default(),
-            tap_effect: TapEffect::default(),
-            sound: SoundPreset::default(),
-            volume: 100,
-            hotkeys: HotkeyMap::default(),
+            scale_pct: settings.scale_pct,
+            hand_style: settings.hand_style,
+            tap_effect: settings.tap_effect,
+            sound: settings.sound,
+            volume: settings.volume,
+            hotkeys: settings.hotkeys,
         }
     }
 }
@@ -262,6 +263,15 @@ mod tests {
             OverlayState::new().snapshot(),
             OverlayStateSnapshot::default()
         );
+    }
+
+    #[test]
+    fn the_default_snapshot_holds_the_settings_default() {
+        let state = OverlayState::new();
+        assert_eq!(state.settings(), Settings::default());
+        // Active and Presentation are Overlay State, not Settings fields.
+        assert!(state.snapshot().active);
+        assert!(!state.snapshot().presentation);
     }
 
     #[test]
