@@ -16,7 +16,7 @@
 
 ## Tap Effects
 
-The Impact drawn on every Poke is selectable:
+The Impact drawn on every Tap is selectable:
 
 | Comic | Winter |
 | :---: | :---: |

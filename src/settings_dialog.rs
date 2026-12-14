@@ -277,6 +277,9 @@ const TBM_GETPOS: u32 = 1024;
 /// messages (`WM_DRAWITEM`, `WM_NOTIFY`, `WM_PAINT`, `WM_ERASEBKGND`) must
 /// never be forwarded because their `lparam` pointers expire on return.
 pub(crate) fn is_forwarded_dialog_message(msg: u32, wparam: usize) -> bool {
+    if msg == WM_COMMAND && ((wparam >> 16) & 0xFFFF) == CBN_DROPDOWN as usize {
+        return false;
+    }
     matches!(msg, WM_COMMAND | WM_HSCROLL | WM_CLOSE)
         || (msg == WM_ACTIVATE && (wparam & 0xFFFF) == 0)
 }
@@ -310,9 +313,9 @@ pub(crate) fn control_tooltip_text(id: usize) -> Option<&'static str> {
         ID_SIZE_SLIDER => Some("Adjust how large the Hand appears (50%–200%)."),
         ID_SIZE_LABEL => Some("Type a Hand Size percentage (50%–200%) and press Enter."),
         ID_EFFECT_COMBO => {
-            Some("Choose the Impact visual drawn around the fingertip during a Poke.")
+            Some("Choose the Impact visual drawn around the fingertip during a Tap.")
         }
-        ID_SOUND_COMBO => Some("Choose the sound played when the Hand Pokes."),
+        ID_SOUND_COMBO => Some("Choose the sound played when the Hand Taps."),
         ID_VOLUME_SLIDER => Some("Adjust Click Sound loudness (0%–100%)."),
         ID_VOLUME_LABEL => Some("Type a Volume percentage (0%–100%) and press Enter."),
         ID_RESTORE_DEFAULTS => Some("Reset all settings and Global Hotkeys to their defaults."),
@@ -2148,6 +2151,10 @@ pub(crate) unsafe extern "system" fn settings_wnd_proc(
     if msg == WM_HSCROLL && lparam.0 != 0 {
         let _ = InvalidateRect(HWND(lparam.0 as *mut _), None, false);
     }
+    if msg == WM_COMMAND && ((wparam.0 >> 16) & 0xFFFF) == CBN_DROPDOWN as usize && lparam.0 != 0 {
+        resize_combo_dropdown(HWND(lparam.0 as *mut _));
+        return LRESULT(0);
+    }
     if is_forwarded_dialog_message(msg, wparam.0) {
         let _ = PostMessageW(hwnd, WM_APP + msg, wparam, lparam);
         return LRESULT(0);
@@ -3172,6 +3179,9 @@ impl SettingsDialog {
                 capture_mods: Modifiers::default(),
             };
             dialog.apply_combo_heights(dpi);
+            for combo in [style_combo, effect_combo, sound_combo] {
+                resize_combo_dropdown(combo);
+            }
             dialog.set_theme(initial_mode);
             dialog.sync_controls();
             Ok(dialog)
@@ -4630,6 +4640,10 @@ mod tests {
     #[test]
     fn draw_and_notify_messages_are_handled_synchronously_and_not_forwarded() {
         assert!(is_forwarded_dialog_message(WM_COMMAND, 0));
+        assert!(!is_forwarded_dialog_message(
+            WM_COMMAND,
+            (CBN_DROPDOWN as usize) << 16
+        ));
         assert!(is_forwarded_dialog_message(WM_HSCROLL, 0));
         assert!(is_forwarded_dialog_message(WM_CLOSE, 0));
         assert!(is_forwarded_dialog_message(WM_ACTIVATE, 0));

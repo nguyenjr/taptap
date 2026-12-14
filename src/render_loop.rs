@@ -2,7 +2,7 @@
 //! topmost upkeep, the render surface and the frame profiler.
 
 use crate::overlay_state::{OverlayStateSnapshot, SnapshotCache};
-use crate::physics_render::{PokeAnimator, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y};
+use crate::physics_render::{TapAnimator, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y};
 use crate::status_window::{create_top_down_dib, monitor_dpi_scale};
 use crate::{audio::AudioEngine, process_is_elevated, ForegroundWatch, HookContext, InputEvent};
 use crossbeam_channel::{Receiver, Sender};
@@ -252,7 +252,7 @@ fn run_render_thread(
     error_tx: Sender<RenderFailure>,
     ctx: Arc<HookContext>,
 ) {
-    let mut animator = PokeAnimator::new();
+    let mut animator = TapAnimator::new();
     let audio = AudioEngine::new();
 
     let (resources, bits_ptr) = unsafe {
@@ -327,8 +327,8 @@ fn run_render_thread(
             while let Ok(ev) = rx.try_recv() {
                 match ev {
                     InputEvent::LeftDown => {
-                        animator.poke(snapshot.tap_effect);
-                        audio.play_poke(animator.combo_heat, snapshot.sound, snapshot.volume);
+                        animator.tap(snapshot.tap_effect);
+                        audio.play_tap(animator.combo_heat, snapshot.sound, snapshot.volume);
                         force_topmost = true;
                     }
                     InputEvent::LeftUp => {
@@ -339,7 +339,7 @@ fn run_render_thread(
                         force_topmost = true;
                     }
                     InputEvent::PreviewClickSound(preset) => {
-                        audio.play_poke(0.0, preset, snapshot.volume);
+                        audio.play_tap(0.0, preset, snapshot.volume);
                     }
                 }
             }
