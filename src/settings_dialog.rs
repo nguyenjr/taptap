@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
-use windows::core::{w, PCWSTR};
+use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateFontW, CreateSolidBrush, DeleteDC, DeleteObject,
@@ -35,10 +35,12 @@ use windows::Win32::UI::Controls::{
     BufferedPaintUnInit, CloseThemeData, DrawThemeTextEx, EndBufferedPaint, GetComboBoxInfo,
     InitCommonControlsEx, OpenThemeData, BPBF_TOPDOWNDIB, CDDS_PREPAINT, CDIS_FOCUS, CDIS_HOT,
     CDIS_SELECTED, CDRF_SKIPDEFAULT, COMBOBOXINFO, DRAWITEMSTRUCT, DTTOPTS, DTT_COMPOSITED,
-    DTT_TEXTCOLOR, EM_SETRECT, EM_SETSEL, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, NMCUSTOMDRAW,
-    NMHDR, NM_CUSTOMDRAW, ODS_FOCUS, ODS_HOTLIGHT, ODS_NOFOCUSRECT, ODS_SELECTED, ODT_BUTTON,
-    ODT_STATIC, TBM_GETRANGEMAX, TBM_GETRANGEMIN, TBM_GETTHUMBRECT, TBM_SETPOS, TBM_SETRANGE,
-    TBS_NOTICKS, TB_THUMBTRACK, WM_MOUSELEAVE,
+    DTT_TEXTCOLOR, EM_SETRECT, EM_SETSEL, ICC_BAR_CLASSES, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX,
+    NMCUSTOMDRAW, NMHDR, NM_CUSTOMDRAW, ODS_COMBOBOXEDIT, ODS_FOCUS, ODS_HOTLIGHT, ODS_NOFOCUSRECT,
+    ODS_SELECTED, ODT_BUTTON, ODT_COMBOBOX, ODT_STATIC, TBM_GETRANGEMAX, TBM_GETRANGEMIN,
+    TBM_GETTHUMBRECT, TBM_SETPOS, TBM_SETRANGE, TBS_NOTICKS, TB_THUMBTRACK, TOOLTIPS_CLASSW,
+    TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
+    WM_MOUSELEAVE,
 };
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -118,7 +120,8 @@ pub(crate) fn resolve_font_face(
 pub(crate) fn font_spec(role: FontRole, dpi: f32) -> (i32, i32) {
     let (px, weight) = match role {
         FontRole::Title => (24.0, FW_SEMIBOLD.0 as i32),
-        FontRole::Section | FontRole::ButtonPrimary => (13.0, FW_SEMIBOLD.0 as i32),
+        FontRole::Section => (13.0, FW_SEMIBOLD.0 as i32),
+        FontRole::ButtonPrimary => (14.0, FW_SEMIBOLD.0 as i32),
         FontRole::Body => (14.0, FW_REGULAR.0 as i32),
     };
     (-(px * dpi).round() as i32, weight)
@@ -202,6 +205,7 @@ fn create_font_for_role(role: FontRole, dpi: f32) -> HFONT {
 pub(crate) struct SettingsFonts {
     pub(crate) title: HFONT,
     pub(crate) section: HFONT,
+    pub(crate) button_primary: HFONT,
     pub(crate) body: HFONT,
 }
 
@@ -210,6 +214,7 @@ impl SettingsFonts {
         Self {
             title: create_font_for_role(FontRole::Title, dpi),
             section: create_font_for_role(FontRole::Section, dpi),
+            button_primary: create_font_for_role(FontRole::ButtonPrimary, dpi),
             body: create_font_for_role(FontRole::Body, dpi),
         }
     }
@@ -217,18 +222,27 @@ impl SettingsFonts {
     fn for_role(&self, role: FontRole) -> HFONT {
         match role {
             FontRole::Title => self.title,
-            FontRole::Section | FontRole::ButtonPrimary => self.section,
+            FontRole::Section => self.section,
+            FontRole::ButtonPrimary => self.button_primary,
             FontRole::Body => self.body,
         }
     }
 
     fn is_valid(&self) -> bool {
-        !self.title.0.is_null() && !self.section.0.is_null() && !self.body.0.is_null()
+        !self.title.0.is_null()
+            && !self.section.0.is_null()
+            && !self.button_primary.0.is_null()
+            && !self.body.0.is_null()
     }
 
     fn delete(&mut self) {
         unsafe {
-            for font in [&mut self.title, &mut self.section, &mut self.body] {
+            for font in [
+                &mut self.title,
+                &mut self.section,
+                &mut self.button_primary,
+                &mut self.body,
+            ] {
                 if !font.0.is_null() {
                     let _ = DeleteObject(*font);
                     *font = HFONT::default();
@@ -279,12 +293,11 @@ pub(crate) fn unwrap_forwarded_message(raw_message: u32) -> u32 {
     raw_message
 }
 
-/// Foreground color for Settings `Static` labels (`ID_WARNING`, `ID_HELPER`,
-/// and standard labels), shared by owner-draw and `WM_CTLCOLORSTATIC`.
+/// Foreground color for Settings `Static` labels (`ID_WARNING` and standard
+/// labels), shared by owner-draw and `WM_CTLCOLORSTATIC`.
 pub(crate) fn static_text_color(ctrl_id: usize, palette: ThemePalette) -> (u8, u8, u8) {
     match ctrl_id {
         ID_WARNING => palette.warning_fg,
-        ID_HELPER => palette.muted_fg,
         _ => palette.text_fg,
     }
 }
@@ -919,6 +932,83 @@ unsafe fn composite_keycap_tokens_on_pixmap(
     let _ = DeleteDC(mem_dc);
 }
 
+unsafe fn draw_keycap_tokens_on_dc(
+    hdc: HDC,
+    rc: RECT,
+    font: HFONT,
+    tokens: &[&str],
+    text_color: (u8, u8, u8),
+    sep_color: (u8, u8, u8),
+    pad_x: i32,
+) {
+    let w = rc.right - rc.left;
+    let old_font = if !font.0.is_null() {
+        Some(SelectObject(hdc, font))
+    } else {
+        None
+    };
+
+    let measure = |s: &str| -> i32 {
+        let mut wide: Vec<u16> = s.encode_utf16().collect();
+        let mut calc = RECT::default();
+        DrawTextW(
+            hdc,
+            &mut wide,
+            &mut calc,
+            DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        calc.right - calc.left
+    };
+
+    let sep = " + ";
+    let sep_w = measure(sep);
+    let token_widths: Vec<i32> = tokens.iter().map(|t| measure(t)).collect();
+    let total_w: i32 =
+        token_widths.iter().sum::<i32>() + sep_w * tokens.len().saturating_sub(1) as i32;
+
+    SetBkMode(hdc, TRANSPARENT);
+    let mut cursor_x = rc.left + ((w - total_w) / 2).max(pad_x);
+    let right_limit = rc.right - pad_x;
+    for (idx, (&token, &tw)) in tokens.iter().zip(&token_widths).enumerate() {
+        SetTextColor(hdc, rgb_to_colorref(text_color));
+        let mut wide: Vec<u16> = token.encode_utf16().collect();
+        let mut token_rc = RECT {
+            left: cursor_x,
+            top: rc.top,
+            right: (cursor_x + tw).min(right_limit),
+            bottom: rc.bottom,
+        };
+        DrawTextW(
+            hdc,
+            &mut wide,
+            &mut token_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        cursor_x += tw;
+        if idx + 1 < tokens.len() {
+            SetTextColor(hdc, rgb_to_colorref(sep_color));
+            let mut sep_wide: Vec<u16> = sep.encode_utf16().collect();
+            let mut sep_rc = RECT {
+                left: cursor_x,
+                top: rc.top,
+                right: (cursor_x + sep_w).min(right_limit),
+                bottom: rc.bottom,
+            };
+            DrawTextW(
+                hdc,
+                &mut sep_wide,
+                &mut sep_rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            cursor_x += sep_w;
+        }
+    }
+
+    if let Some(old) = old_font {
+        let _ = SelectObject(hdc, old);
+    }
+}
+
 unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, state: &SettingsThemeState) {
     let rc = dis.rcItem;
     let w = rc.right - rc.left;
@@ -956,10 +1046,97 @@ unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, state: &SettingsThemeState) {
     let font = HFONT(SendMessageW(dis.hwndItem, WM_GETFONT, WPARAM(0), LPARAM(0)).0 as *mut _);
     let text = SettingsDialog::get_text(dis.hwndItem);
     let pad_x = (8.0 * state.dpi).round() as i32;
+    let text_flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
 
     let keycap_tokens = (role == ButtonRole::Keycap && !visual.capturing)
         .then(|| split_keycap_tokens(&text))
         .filter(|tokens| tokens.len() > 1);
+
+    let transparent_mica_secondary =
+        role == ButtonRole::Secondary && style.fill.is_none() && state.mica_active;
+
+    let mut buf_dc = HDC::default();
+    let hbp = BeginBufferedPaint(dis.hDC, &rc, BPBF_TOPDOWNDIB, None, &mut buf_dc);
+    if hbp != 0 {
+        if transparent_mica_secondary {
+            let _ = BufferedPaintClear(hbp, None);
+            if !text.is_empty() {
+                let htheme = OpenThemeData(dis.hwndItem, w!("Window"));
+                if !htheme.is_invalid() {
+                    let old_font = if !font.0.is_null() {
+                        Some(SelectObject(buf_dc, font))
+                    } else {
+                        None
+                    };
+                    let opts = DTTOPTS {
+                        dwSize: std::mem::size_of::<DTTOPTS>() as u32,
+                        dwFlags: DTT_COMPOSITED | DTT_TEXTCOLOR,
+                        crText: rgb_to_colorref(style.text),
+                        ..Default::default()
+                    };
+                    let wide: Vec<u16> = text.encode_utf16().collect();
+                    let mut text_rc = rc;
+                    let ok = DrawThemeTextEx(
+                        htheme,
+                        buf_dc,
+                        0,
+                        0,
+                        &wide,
+                        text_flags,
+                        &mut text_rc,
+                        Some(&opts),
+                    );
+                    if let Some(old) = old_font {
+                        let _ = SelectObject(buf_dc, old);
+                    }
+                    let _ = CloseThemeData(htheme);
+                    if ok.is_ok() {
+                        let _ = EndBufferedPaint(hbp, true);
+                        return;
+                    }
+                }
+            } else {
+                let _ = EndBufferedPaint(hbp, true);
+                return;
+            }
+        }
+
+        draw_pixmap_to_hdc(buf_dc, rc.left, rc.top, &pixmap);
+        if let Some(tokens) = keycap_tokens {
+            draw_keycap_tokens_on_dc(
+                buf_dc,
+                rc,
+                font,
+                &tokens,
+                style.text,
+                style.separator,
+                pad_x,
+            );
+        } else if !text.is_empty() {
+            let old_font = if !font.0.is_null() {
+                Some(SelectObject(buf_dc, font))
+            } else {
+                None
+            };
+            SetBkMode(buf_dc, TRANSPARENT);
+            SetTextColor(buf_dc, rgb_to_colorref(style.text));
+            let mut wide: Vec<u16> = text.encode_utf16().collect();
+            let mut text_rc = RECT {
+                left: rc.left + pad_x,
+                top: rc.top,
+                right: (rc.right - pad_x).max(rc.left + pad_x),
+                bottom: rc.bottom,
+            };
+            DrawTextW(buf_dc, &mut wide, &mut text_rc, text_flags);
+            if let Some(old) = old_font {
+                let _ = SelectObject(buf_dc, old);
+            }
+        }
+        let _ = BufferedPaintSetAlpha(hbp, None, 255);
+        let _ = EndBufferedPaint(hbp, true);
+        return;
+    }
+
     if let Some(tokens) = keycap_tokens {
         composite_keycap_tokens_on_pixmap(
             dis.hDC,
@@ -977,12 +1154,241 @@ unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, state: &SettingsThemeState) {
             font,
             &text,
             style.text,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            text_flags,
             pad_x,
         );
     }
 
     draw_pixmap_to_hdc(dis.hDC, rc.left, rc.top, &pixmap);
+}
+
+/// Visual colors for an owner-drawn ComboBox (closed face and dropdown rows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ComboStyle {
+    pub(crate) fill: (u8, u8, u8),
+    pub(crate) border: (u8, u8, u8),
+    pub(crate) text: (u8, u8, u8),
+    pub(crate) chevron: (u8, u8, u8),
+}
+
+/// Computes closed-face colors for an owner-drawn ComboBox.
+pub(crate) fn combo_face_style(
+    hovered: bool,
+    focused: bool,
+    mode: ThemeMode,
+    palette: ThemePalette,
+) -> ComboStyle {
+    let high_contrast = mode == ThemeMode::HighContrast;
+    ComboStyle {
+        fill: if hovered && !high_contrast {
+            palette.control_hover
+        } else {
+            palette.control_bg
+        },
+        border: if focused {
+            palette.accent
+        } else {
+            palette.control_border
+        },
+        text: palette.text_fg,
+        chevron: if high_contrast {
+            palette.text_fg
+        } else {
+            palette.muted_fg
+        },
+    }
+}
+
+/// Computes `(background, foreground)` colors for a ComboBox dropdown list row.
+pub(crate) fn combo_item_colors(
+    selected: bool,
+    palette: ThemePalette,
+) -> ((u8, u8, u8), (u8, u8, u8)) {
+    if selected {
+        (palette.accent, palette.accent_text)
+    } else {
+        (palette.control_bg, palette.text_fg)
+    }
+}
+
+/// Renders the closed owner-drawn ComboBox face (opaque `card_bg` backdrop,
+/// rounded `control_bg`/`control_hover` fill, border, and right-aligned chevron).
+pub(crate) fn render_combo_pixmap(
+    width: u32,
+    height: u32,
+    hovered: bool,
+    focused: bool,
+    theme: RenderTheme<'_>,
+) -> Option<Pixmap> {
+    let mut pixmap = Pixmap::new(width, height)?;
+    let palette = *theme.palette;
+    let dpi = theme.dpi;
+    let style = combo_face_style(hovered, focused, theme.mode, palette);
+    pixmap.fill(Color::from_rgba8(
+        palette.card_bg.0,
+        palette.card_bg.1,
+        palette.card_bg.2,
+        255,
+    ));
+
+    let w = width as f32;
+    let h = height as f32;
+    let radius = 4.0 * dpi;
+
+    if let Some(path) = rounded_rect_path_at(0.0, 0.0, w, h, radius) {
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(style.fill.0, style.fill.1, style.fill.2, 255);
+        paint.anti_alias = true;
+        pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::default(), None);
+    }
+
+    let bw = (1.0 * dpi).max(1.0);
+    let inset = bw * 0.5;
+    if let Some(path) = rounded_rect_path_at(
+        inset,
+        inset,
+        (w - bw).max(0.0),
+        (h - bw).max(0.0),
+        (radius - inset).max(0.0),
+    ) {
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(style.border.0, style.border.1, style.border.2, 255);
+        paint.anti_alias = true;
+        let stroke = Stroke {
+            width: bw,
+            ..Default::default()
+        };
+        pixmap.stroke_path(&path, &paint, &stroke, Transform::default(), None);
+    }
+
+    // Downward chevron centered near the right edge.
+    let chev_w = 8.0 * dpi;
+    let chev_h = 4.5 * dpi;
+    let cx = w - 15.0 * dpi;
+    let cy = h * 0.5;
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx - chev_w * 0.5, cy - chev_h * 0.45);
+    pb.line_to(cx, cy + chev_h * 0.55);
+    pb.line_to(cx + chev_w * 0.5, cy - chev_h * 0.45);
+    if let Some(chev_path) = pb.finish() {
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(style.chevron.0, style.chevron.1, style.chevron.2, 255);
+        paint.anti_alias = true;
+        let stroke = Stroke {
+            width: (1.3 * dpi).max(1.2),
+            ..Default::default()
+        };
+        pixmap.stroke_path(&chev_path, &paint, &stroke, Transform::default(), None);
+    }
+
+    Some(pixmap)
+}
+
+unsafe fn combo_item_text(combo: HWND, item_id: u32) -> String {
+    if item_id == u32::MAX {
+        return String::new();
+    }
+    let len = SendMessageW(combo, CB_GETLBTEXTLEN, WPARAM(item_id as usize), LPARAM(0)).0;
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; len as usize + 1];
+    let copied = SendMessageW(
+        combo,
+        CB_GETLBTEXT,
+        WPARAM(item_id as usize),
+        LPARAM(buf.as_mut_ptr() as isize),
+    )
+    .0;
+    if copied <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buf[..copied as usize])
+    }
+}
+
+unsafe fn draw_owner_combo(dis: &DRAWITEMSTRUCT, state: &SettingsThemeState) {
+    let rc = dis.rcItem;
+    let w = rc.right - rc.left;
+    let h = rc.bottom - rc.top;
+    if w <= 0 || h <= 0 {
+        return;
+    }
+
+    let font = HFONT(SendMessageW(dis.hwndItem, WM_GETFONT, WPARAM(0), LPARAM(0)).0 as *mut _);
+    let item_state = dis.itemState.0;
+    let is_face = (item_state & ODS_COMBOBOXEDIT.0) != 0 || dis.itemID == u32::MAX;
+    let text = combo_item_text(dis.hwndItem, dis.itemID);
+    let pad_left = (12.0 * state.dpi).round() as i32;
+    let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+
+    if is_face {
+        let hovered = state.interaction.hovered_button == Some(dis.hwndItem);
+        let focused = (item_state & ODS_FOCUS.0) != 0;
+        let Some(pixmap) =
+            render_combo_pixmap(w as u32, h as u32, hovered, focused, state.render_theme())
+        else {
+            return;
+        };
+        let style = combo_face_style(hovered, focused, state.mode, state.palette);
+        let pad_right = (28.0 * state.dpi).round() as i32;
+
+        let mut buf_dc = HDC::default();
+        let hbp = BeginBufferedPaint(dis.hDC, &rc, BPBF_TOPDOWNDIB, None, &mut buf_dc);
+        let target_dc = if hbp != 0 { buf_dc } else { dis.hDC };
+        draw_pixmap_to_hdc(target_dc, rc.left, rc.top, &pixmap);
+        if !text.is_empty() {
+            let old_font = if !font.0.is_null() {
+                Some(SelectObject(target_dc, font))
+            } else {
+                None
+            };
+            SetBkMode(target_dc, TRANSPARENT);
+            SetTextColor(target_dc, rgb_to_colorref(style.text));
+            let mut wide: Vec<u16> = text.encode_utf16().collect();
+            let mut text_rc = RECT {
+                left: rc.left + pad_left,
+                top: rc.top,
+                right: (rc.right - pad_right).max(rc.left + pad_left),
+                bottom: rc.bottom,
+            };
+            DrawTextW(target_dc, &mut wide, &mut text_rc, flags);
+            if let Some(old) = old_font {
+                let _ = SelectObject(target_dc, old);
+            }
+        }
+        if hbp != 0 {
+            let _ = BufferedPaintSetAlpha(hbp, None, 255);
+            let _ = EndBufferedPaint(hbp, true);
+        }
+        return;
+    }
+
+    let selected = (item_state & ODS_SELECTED.0) != 0;
+    let (bg, fg) = combo_item_colors(selected, state.palette);
+    let brush = CreateSolidBrush(rgb_to_colorref(bg));
+    let _ = FillRect(dis.hDC, &rc, brush);
+    let _ = DeleteObject(brush);
+    if !text.is_empty() {
+        let old_font = if !font.0.is_null() {
+            Some(SelectObject(dis.hDC, font))
+        } else {
+            None
+        };
+        SetBkMode(dis.hDC, TRANSPARENT);
+        SetTextColor(dis.hDC, rgb_to_colorref(fg));
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        let mut text_rc = RECT {
+            left: rc.left + pad_left,
+            top: rc.top,
+            right: (rc.right - pad_left).max(rc.left + pad_left),
+            bottom: rc.bottom,
+        };
+        DrawTextW(dis.hDC, &mut wide, &mut text_rc, flags);
+        if let Some(old) = old_font {
+            let _ = SelectObject(dis.hDC, old);
+        }
+    }
 }
 
 unsafe fn fill_and_draw_static_text(
@@ -1605,6 +2011,11 @@ pub(crate) unsafe extern "system" fn settings_wnd_proc(
                 SetBkMode(hdc, TRANSPARENT);
                 return LRESULT(state.card_brush.0 as isize);
             }
+            if msg == WM_CTLCOLORLISTBOX {
+                SetTextColor(hdc, rgb_to_colorref(state.palette.text_fg));
+                SetBkColor(hdc, rgb_to_colorref(state.palette.control_bg));
+                return LRESULT(state.control_brush.0 as isize);
+            }
             SetTextColor(hdc, rgb_to_colorref(state.palette.text_fg));
             SetBkColor(hdc, rgb_to_colorref(state.palette.window_bg));
             return LRESULT(state.bg_brush.0 as isize);
@@ -1616,6 +2027,10 @@ pub(crate) unsafe extern "system" fn settings_wnd_proc(
             let dis = &*(lparam.0 as *const DRAWITEMSTRUCT);
             if dis.CtlType == ODT_BUTTON {
                 draw_owner_button(dis, &*ptr);
+                return LRESULT(1);
+            }
+            if dis.CtlType == ODT_COMBOBOX {
+                draw_owner_combo(dis, &*ptr);
                 return LRESULT(1);
             }
             if dis.CtlType == ODT_STATIC {
@@ -1794,7 +2209,6 @@ pub(crate) const ID_VOLUME_SLIDER: usize = 2402;
 pub(crate) const ID_SIZE_LABEL: usize = 2501;
 pub(crate) const ID_VOLUME_LABEL: usize = 2502;
 pub(crate) const ID_WARNING: usize = 2503;
-pub(crate) const ID_HELPER: usize = 2504;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ControlKind {
@@ -1833,12 +2247,12 @@ pub(crate) struct ControlSpec {
 
 impl ControlSpec {
     pub(crate) fn is_tab_stop(&self) -> bool {
-        self.id != 0 && self.id != ID_WARNING && self.id != ID_HELPER
+        self.id != 0 && self.id != ID_WARNING
     }
 }
 
 /// Builds the ordered 96-DPI child control list for the four-section Settings
-/// layout (`Hand`, `Tap Effect`, `Sound`, `Hotkeys`, helper/warning, footer).
+/// layout (`Hand`, `Tap Effect`, `Sound`, `Hotkeys`, warning, footer).
 pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
     let mut specs = Vec::new();
     let mut push = |kind: ControlKind,
@@ -1881,6 +2295,7 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
     const EDIT_OFFSET_Y: i32 = 8;
 
     let edit_style = (ES_MULTILINE | ES_RIGHT | ES_AUTOHSCROLL) as u32;
+    let combo_style = (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32;
 
     push(
         ControlKind::Static,
@@ -1922,7 +2337,7 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
     push(
         ControlKind::ComboBox,
         "",
-        CBS_DROPDOWNLIST as u32,
+        combo_style,
         COMBO_X,
         style_row + COMBO_OFFSET_Y,
         COMBO_W,
@@ -1993,7 +2408,7 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
     push(
         ControlKind::ComboBox,
         "",
-        CBS_DROPDOWNLIST as u32,
+        combo_style,
         COMBO_X,
         effect_row + COMBO_OFFSET_Y,
         COMBO_W,
@@ -2030,7 +2445,7 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
     push(
         ControlKind::ComboBox,
         "",
-        CBS_DROPDOWNLIST as u32,
+        combo_style,
         COMBO_X,
         sound_row + COMBO_OFFSET_Y,
         COMBO_W,
@@ -2112,26 +2527,15 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
         );
     }
 
-    // Helper, warning, and footer
-    push(
-        ControlKind::Static,
-        "Click a hotkey to change it.",
-        SS_OWNERDRAW,
-        HEADER_X,
-        620,
-        HEADER_WIDTH,
-        20,
-        ID_HELPER,
-        FontRole::Body,
-    );
+    // Warning and footer
     push(
         ControlKind::Static,
         "",
         SS_OWNERDRAW,
         HEADER_X,
-        642,
+        626,
         HEADER_WIDTH,
-        20,
+        22,
         ID_WARNING,
         FontRole::Body,
     );
@@ -2288,6 +2692,7 @@ struct SettingsThemeState {
     palette: ThemePalette,
     bg_brush: HBRUSH,
     card_brush: HBRUSH,
+    control_brush: HBRUSH,
     mica_active: bool,
     dpi: f32,
     interaction: ButtonInteractionState,
@@ -2305,6 +2710,9 @@ impl Drop for SettingsThemeState {
             }
             if !self.card_brush.0.is_null() {
                 let _ = DeleteObject(self.card_brush);
+            }
+            if !self.control_brush.0.is_null() {
+                let _ = DeleteObject(self.control_brush);
             }
         }
     }
@@ -2409,6 +2817,7 @@ pub(crate) struct SettingsDialog {
     sound_combo: HWND,
     effect_combo: HWND,
     hotkey_items: Vec<(Hotkey, HWND)>,
+    tooltip: HWND,
     controls: Vec<SettingsControl>,
     child_hwnds: Vec<HWND>,
     tab_order: Vec<HWND>,
@@ -2431,7 +2840,7 @@ impl SettingsDialog {
         COMMON_CONTROLS.call_once(|| unsafe {
             let info = INITCOMMONCONTROLSEX {
                 dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-                dwICC: ICC_BAR_CLASSES,
+                dwICC: ICC_BAR_CLASSES | ICC_WIN95_CLASSES,
             };
             let _ = InitCommonControlsEx(&info);
         });
@@ -2515,7 +2924,7 @@ impl SettingsDialog {
                     Ok(control) => {
                         let font = fonts.for_role(spec.font_role);
                         SendMessageW(control, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
-                        if spec.kind == ControlKind::Button {
+                        if matches!(spec.kind, ControlKind::Button | ControlKind::ComboBox) {
                             install_userdata_subclass(control, button_hover_wnd_proc);
                         } else if spec.kind == ControlKind::Edit {
                             install_userdata_subclass(control, edit_mica_wnd_proc);
@@ -2599,11 +3008,14 @@ impl SettingsDialog {
             let initial_palette = active_palette(initial_mode);
             let initial_brush = CreateSolidBrush(rgb_to_colorref(initial_palette.window_bg));
             let initial_card_brush = CreateSolidBrush(rgb_to_colorref(initial_palette.card_bg));
+            let initial_control_brush =
+                CreateSolidBrush(rgb_to_colorref(initial_palette.control_bg));
             let theme_state = Box::into_raw(Box::new(SettingsThemeState {
                 mode: initial_mode,
                 palette: initial_palette,
                 bg_brush: initial_brush,
                 card_brush: initial_card_brush,
+                control_brush: initial_control_brush,
                 mica_active: false,
                 dpi,
                 interaction: ButtonInteractionState::default(),
@@ -2613,6 +3025,42 @@ impl SettingsDialog {
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, theme_state as isize);
 
+            let tooltip = CreateWindowExW(
+                WS_EX_TOPMOST,
+                TOOLTIPS_CLASSW,
+                PCWSTR::null(),
+                WS_POPUP | WINDOW_STYLE(TTS_NOPREFIX | TTS_ALWAYSTIP),
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                hwnd,
+                None,
+                instance,
+                None,
+            )
+            .unwrap_or_default();
+            if !tooltip.0.is_null() {
+                let mut tip_text = wide_text("Click a hotkey to change it.");
+                for (_, hotkey_hwnd) in &hotkey_items {
+                    let ti = TTTOOLINFOW {
+                        cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
+                        uFlags: TTF_SUBCLASS | TTF_IDISHWND,
+                        hwnd,
+                        uId: hotkey_hwnd.0 as usize,
+                        hinst: instance,
+                        lpszText: PWSTR(tip_text.as_mut_ptr()),
+                        ..Default::default()
+                    };
+                    SendMessageW(
+                        tooltip,
+                        TTM_ADDTOOLW,
+                        WPARAM(0),
+                        LPARAM(&ti as *const TTTOOLINFOW as isize),
+                    );
+                }
+            }
+
             let mut dialog = Self {
                 hwnd,
                 draft: original,
@@ -2620,6 +3068,7 @@ impl SettingsDialog {
                 sound_combo,
                 effect_combo,
                 hotkey_items,
+                tooltip,
                 controls,
                 child_hwnds,
                 tab_order,
@@ -2632,6 +3081,7 @@ impl SettingsDialog {
                 capturing: None,
                 capture_mods: Modifiers::default(),
             };
+            dialog.apply_combo_heights(dpi);
             dialog.set_theme(initial_mode);
             dialog.sync_controls();
             Ok(dialog)
@@ -2918,6 +3368,8 @@ impl SettingsDialog {
                 WPARAM(1),
                 LPARAM(self.draft.volume as isize),
             );
+            let _ = InvalidateRect(self.size_slider, None, false);
+            let _ = InvalidateRect(self.volume_slider, None, false);
         }
         Self::set_text(self.size_label, &format!("{}%", self.draft.scale_pct));
         Self::set_text(self.volume_label, &format!("{}%", self.draft.volume));
@@ -2989,6 +3441,22 @@ impl SettingsDialog {
         }
     }
 
+    fn apply_combo_heights(&self, dpi: f32) {
+        let face_height = ((26.0 * dpi).round() as isize).max(16);
+        let item_height = ((30.0 * dpi).round() as isize).max(20);
+        unsafe {
+            for combo in [self.style_combo, self.sound_combo, self.effect_combo] {
+                SendMessageW(
+                    combo,
+                    CB_SETITEMHEIGHT,
+                    WPARAM((-1isize) as usize),
+                    LPARAM(face_height),
+                );
+                SendMessageW(combo, CB_SETITEMHEIGHT, WPARAM(0), LPARAM(item_height));
+            }
+        }
+    }
+
     pub(crate) fn set_theme(&self, mode: ThemeMode) {
         let dark = mode == ThemeMode::Dark;
         let palette = active_palette(mode);
@@ -3007,10 +3475,15 @@ impl SettingsDialog {
                 if !state.card_brush.0.is_null() {
                     let _ = DeleteObject(state.card_brush);
                 }
+                let new_control_brush = CreateSolidBrush(rgb_to_colorref(palette.control_bg));
+                if !state.control_brush.0.is_null() {
+                    let _ = DeleteObject(state.control_brush);
+                }
                 state.mode = mode;
                 state.palette = palette;
                 state.bg_brush = new_brush;
                 state.card_brush = new_card_brush;
+                state.control_brush = new_control_brush;
                 state.mica_active = mica_active;
                 state.card_surface = None;
             }
@@ -3038,6 +3511,10 @@ impl SettingsDialog {
             } else {
                 set_window_theme(hwnd, standard_subapp, subid);
             }
+        }
+        if !self.tooltip.0.is_null() {
+            allow_dark_mode(self.tooltip, dark);
+            set_window_theme(self.tooltip, standard_subapp, subid);
         }
 
         self.center_edit_vertically(self.size_label);
@@ -3282,6 +3759,7 @@ impl SettingsDialog {
                 true,
             );
         }
+        self.apply_combo_heights(dpi);
         self.center_edit_vertically(self.size_label);
         self.center_edit_vertically(self.volume_label);
         self.sync_controls();
@@ -3503,6 +3981,7 @@ mod tests {
             sound_combo: HWND::default(),
             effect_combo: HWND::default(),
             hotkey_items: vec![(Hotkey::ToggleActive, target)],
+            tooltip: HWND::default(),
             controls: Vec::new(),
             child_hwnds: Vec::new(),
             tab_order: Vec::new(),
@@ -3816,12 +4295,12 @@ mod tests {
     fn font_specs_scale_negative_em_heights_and_weights_by_role() {
         assert_eq!(font_spec(FontRole::Title, 1.0), (-24, 600));
         assert_eq!(font_spec(FontRole::Section, 1.0), (-13, 600));
-        assert_eq!(font_spec(FontRole::ButtonPrimary, 1.0), (-13, 600));
+        assert_eq!(font_spec(FontRole::ButtonPrimary, 1.0), (-14, 600));
         assert_eq!(font_spec(FontRole::Body, 1.0), (-14, 400));
 
         assert_eq!(font_spec(FontRole::Title, 1.5), (-36, 600));
         assert_eq!(font_spec(FontRole::Section, 1.5), (-20, 600));
-        assert_eq!(font_spec(FontRole::ButtonPrimary, 1.5), (-20, 600));
+        assert_eq!(font_spec(FontRole::ButtonPrimary, 1.5), (-21, 600));
         assert_eq!(font_spec(FontRole::Body, 1.5), (-21, 400));
     }
 
@@ -3955,13 +4434,18 @@ mod tests {
             "Tap Effect",
             "Click Sound",
             "Volume",
-            "Click a hotkey to change it.",
         ] {
             assert!(
                 specs.iter().any(|spec| spec.text == required),
                 "missing expected label '{required}'"
             );
         }
+        assert!(
+            specs
+                .iter()
+                .all(|spec| spec.text != "Click a hotkey to change it."),
+            "hotkey instructions belong in the hover tooltip, not a static label"
+        );
         assert!(
             specs
                 .iter()
@@ -4051,13 +4535,6 @@ mod tests {
         assert!(specs
             .iter()
             .any(|spec| spec.id == ID_WARNING && !spec.is_tab_stop()));
-        assert!(specs
-            .iter()
-            .any(|spec| spec.id == ID_HELPER && !spec.is_tab_stop()));
-        assert_eq!(
-            settings_intent(ID_HELPER, BN_CLICKED as usize),
-            SettingsIntent::Ignore
-        );
     }
 
     #[test]
@@ -4134,6 +4611,21 @@ mod tests {
             );
         }
 
+        for spec in specs.iter().filter(|s| s.kind == ControlKind::ComboBox) {
+            assert_ne!(
+                spec.style & (CBS_OWNERDRAWFIXED as u32),
+                0,
+                "combo id {} must use CBS_OWNERDRAWFIXED",
+                spec.id
+            );
+            assert_ne!(
+                spec.style & (CBS_HASSTRINGS as u32),
+                0,
+                "combo id {} must use CBS_HASSTRINGS",
+                spec.id
+            );
+        }
+
         for spec in specs.iter().filter(|s| s.kind == ControlKind::Static) {
             assert_eq!(
                 spec.style & 0x1F,
@@ -4157,11 +4649,10 @@ mod tests {
     }
 
     #[test]
-    fn static_text_color_maps_warning_helper_and_standard_labels() {
+    fn static_text_color_maps_warning_and_standard_labels() {
         let light =
             crate::theme::palette_for_mode(ThemeMode::Light, test_system_colors(), (0, 103, 192));
         assert_eq!(static_text_color(ID_WARNING, light), light.warning_fg);
-        assert_eq!(static_text_color(ID_HELPER, light), light.muted_fg);
         assert_eq!(static_text_color(0, light), light.text_fg);
     }
 
@@ -4633,6 +5124,53 @@ mod tests {
         assert_eq!(
             pixmap_rgba(&hc_thumb, 94, 0),
             (sys.window_text.0, sys.window_text.1, sys.window_text.2, 255)
+        );
+    }
+
+    #[test]
+    fn owner_drawn_combos_use_contrasting_selection_and_opaque_rounded_faces() {
+        let sys = test_system_colors();
+        let light = crate::theme::palette_for_mode(ThemeMode::Light, sys, (0, 103, 192));
+        let dark = crate::theme::palette_for_mode(ThemeMode::Dark, sys, (96, 205, 255));
+        let hc = crate::theme::palette_for_mode(ThemeMode::HighContrast, sys, (0, 0, 0));
+
+        assert_eq!(
+            combo_item_colors(true, light),
+            (light.accent, light.accent_text)
+        );
+        assert_eq!(
+            combo_item_colors(false, light),
+            (light.control_bg, light.text_fg)
+        );
+        assert_eq!(
+            combo_item_colors(true, dark),
+            (dark.accent, dark.accent_text)
+        );
+        assert_eq!(
+            combo_item_colors(false, dark),
+            (dark.control_bg, dark.text_fg)
+        );
+        assert_eq!(
+            combo_item_colors(true, hc),
+            (sys.highlight, sys.highlight_text)
+        );
+
+        let dark_hover = combo_face_style(true, false, ThemeMode::Dark, dark);
+        assert_eq!(dark_hover.fill, dark.control_hover);
+        let dark_focused = combo_face_style(false, true, ThemeMode::Dark, dark);
+        assert_eq!(dark_focused.border, dark.accent);
+
+        let theme = RenderTheme {
+            dpi: 1.0,
+            mode: ThemeMode::Dark,
+            palette: &dark,
+            mica_active: true,
+        };
+        let face = render_combo_pixmap(250, 28, false, false, theme).unwrap();
+        assert!(face.data().as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        assert_eq!(
+            pixmap_rgba(&face, 125, 14),
+            (dark.control_bg.0, dark.control_bg.1, dark.control_bg.2, 255)
         );
     }
 }

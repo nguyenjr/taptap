@@ -800,10 +800,25 @@ fn main() {
         RegisterClassExW(&wc);
 
         let settings_class: PCWSTR = w!("TapTapSettingsWindowClass");
+        let load_app_icon = |cx_metric, cy_metric| {
+            LoadImageW(
+                instance,
+                PCWSTR(std::ptr::without_provenance(1)),
+                IMAGE_ICON,
+                GetSystemMetrics(cx_metric),
+                GetSystemMetrics(cy_metric),
+                LR_SHARED,
+            )
+            .ok()
+            .map(|handle| HICON(handle.0))
+            .unwrap_or_default()
+        };
         let settings_wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(settings_wnd_proc),
             hInstance: instance,
+            hIcon: load_app_icon(SM_CXICON, SM_CYICON),
+            hIconSm: load_app_icon(SM_CXSMICON, SM_CYSMICON),
             lpszClassName: settings_class,
             ..Default::default()
         };
