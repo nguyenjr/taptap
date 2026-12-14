@@ -230,20 +230,20 @@ struct ImpactBurst {
     arc: Option<(f32, f32)>,
 }
 
-pub struct PokeAnimator {
+pub struct TapAnimator {
     hand_pixmaps: Vec<Pixmap>,
     canvas: Pixmap,
     /// Padded, clipped bounds drawn in the previous frame: exactly what must
     /// be cleared before the next frame draws.
     previous_bounds: DirtyRect,
-    poke_spring: Spring,
+    tap_spring: Spring,
     tilt_spring: Spring,
     scale_spring: Spring,
     pub combo_heat: f32,
     bursts: Vec<ImpactBurst>,
 }
 
-impl PokeAnimator {
+impl TapAnimator {
     pub fn new() -> Self {
         let opt = Options::default();
         let hand_pixmaps = HAND_STYLES
@@ -262,7 +262,7 @@ impl PokeAnimator {
             hand_pixmaps,
             canvas: Pixmap::new(CANVAS_SIZE, CANVAS_SIZE).unwrap(),
             previous_bounds: DirtyRect::EMPTY,
-            poke_spring: Spring::new(0.0, 480.0, 14.0),
+            tap_spring: Spring::new(0.0, 480.0, 14.0),
             tilt_spring: Spring::new(0.0, 380.0, 12.0),
             scale_spring: Spring::new(BASE_HAND_SCALE, 300.0, 11.0),
             combo_heat: 0.0,
@@ -270,11 +270,11 @@ impl PokeAnimator {
         }
     }
 
-    pub fn poke(&mut self, effect: TapEffect) {
+    pub fn tap(&mut self, effect: TapEffect) {
         self.combo_heat = (self.combo_heat + 1.2).min(12.0);
         let intensity = 1.0 + self.combo_heat * 0.18;
 
-        self.poke_spring
+        self.tap_spring
             .set(-12.0 * intensity.min(2.2), 620.0 * intensity);
         self.tilt_spring
             .set(10.0 * intensity.min(2.0), -360.0 * intensity);
@@ -283,7 +283,7 @@ impl PokeAnimator {
     }
 
     pub fn release(&mut self) {
-        self.poke_spring.add_velocity(-140.0);
+        self.tap_spring.add_velocity(-140.0);
     }
 
     fn spawn_impact_burst(&mut self, effect: TapEffect) {
@@ -337,7 +337,7 @@ impl PokeAnimator {
     /// decaying through [`Self::decay_heat`] without forcing frames.
     pub fn is_animating(&self) -> bool {
         !self.bursts.is_empty()
-            || !self.poke_spring.is_settled()
+            || !self.tap_spring.is_settled()
             || !self.tilt_spring.is_settled()
             || !self.scale_spring.is_settled()
     }
@@ -365,7 +365,7 @@ impl PokeAnimator {
     pub fn step(&mut self, dt: f32, user_scale: f32) -> bool {
         self.retarget(user_scale);
 
-        self.poke_spring.update(dt);
+        self.tap_spring.update(dt);
         self.tilt_spring.update(dt);
         self.scale_spring.update(dt);
 
@@ -428,7 +428,7 @@ impl PokeAnimator {
         self.draw_impact_bursts(effect_scale, &mut bounds);
 
         let total_scale = (self.scale_spring.value() * dpi_scale).clamp(0.20, 1.45);
-        let poke_dist = self.poke_spring.value() * effect_scale;
+        let tap_dist = self.tap_spring.value() * effect_scale;
         let angle_deg = BASE_ANGLE_DEG + self.tilt_spring.value().clamp(-35.0, 35.0);
 
         let rad = BASE_ANGLE_DEG.to_radians();
@@ -439,8 +439,8 @@ impl PokeAnimator {
             .post_scale(total_scale, total_scale)
             .post_rotate(angle_deg)
             .post_translate(
-                HOTSPOT_X as f32 + poke_dist * dir_x,
-                HOTSPOT_Y as f32 + poke_dist * dir_y,
+                HOTSPOT_X as f32 + tap_dist * dir_x,
+                HOTSPOT_Y as f32 + tap_dist * dir_y,
             );
 
         // The hand pixmap's whole rectangle is what gets filtered and drawn.
@@ -825,7 +825,7 @@ fn draw_winter_burst(
 mod tests {
     use super::{
         add_snowflake, fill_inked, hand_svg, stroke_recorded, winter_color, DirtyRect, DrawBounds,
-        PokeAnimator, TapEffect, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y,
+        TapAnimator, TapEffect, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y,
     };
     use crate::hand_art::{HandStyle, HAND_STYLES};
     use resvg::usvg::{Options, Tree};
@@ -836,7 +836,7 @@ mod tests {
     /// tracked dirty rectangle, and nothing outside it was written to the
     /// destination buffer.
     fn render_and_check(
-        animator: &mut PokeAnimator,
+        animator: &mut TapAnimator,
         dpi_scale: f32,
         user_scale: f32,
         style: HandStyle,
@@ -950,13 +950,13 @@ mod tests {
     fn dirty_rect_contains_every_visible_pixel_across_states_and_styles() {
         for index in 0..HAND_STYLES.len() {
             let style = HandStyle::from_index(index as u8);
-            let mut animator = PokeAnimator::new();
+            let mut animator = TapAnimator::new();
 
             // Settled Hand.
             render_and_check(&mut animator, 1.0, 1.0, style);
 
-            // Mid-Poke, with an Impact burst alive.
-            animator.poke(TapEffect::COMIC);
+            // Mid-Tap, with an Impact burst alive.
+            animator.tap(TapEffect::COMIC);
             for _ in 0..3 {
                 animator.step(0.016, 1.0);
             }
@@ -970,7 +970,7 @@ mod tests {
             }
 
             // The other Impact effect.
-            animator.poke(TapEffect::WINTER);
+            animator.tap(TapEffect::WINTER);
             for _ in 0..6 {
                 animator.step(0.016, 1.0);
                 render_and_check(&mut animator, 1.0, 1.0, style);
@@ -984,11 +984,11 @@ mod tests {
             let style = HandStyle::from_index(index as u8);
             let other = HandStyle::from_index(((index + 1) % HAND_STYLES.len()) as u8);
 
-            let mut animator = PokeAnimator::new();
+            let mut animator = TapAnimator::new();
             render_and_check(&mut animator, 1.0, 1.0, other);
             render_and_check(&mut animator, 1.0, 1.0, style);
 
-            let mut fresh = PokeAnimator::new();
+            let mut fresh = TapAnimator::new();
             let mut fresh_dst = vec![0u8; (CANVAS_SIZE * CANVAS_SIZE * 4) as usize];
             fresh.render_bgra(&mut fresh_dst, 1.0, 1.0, style);
 
@@ -1027,17 +1027,17 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_animator_is_at_rest_and_a_poke_starts_it() {
-        let mut animator = PokeAnimator::new();
+    fn a_fresh_animator_is_at_rest_and_a_tap_starts_it() {
+        let mut animator = TapAnimator::new();
         assert!(!animator.is_animating());
-        animator.poke(TapEffect::COMIC);
+        animator.tap(TapEffect::COMIC);
         assert!(animator.is_animating());
     }
 
     #[test]
     fn heat_decays_on_the_wall_clock_even_without_frames() {
-        let mut animator = PokeAnimator::new();
-        animator.poke(TapEffect::COMIC);
+        let mut animator = TapAnimator::new();
+        animator.tap(TapEffect::COMIC);
         let heat = animator.combo_heat;
         animator.decay_heat(0.5);
         assert!((animator.combo_heat - heat * (-0.8f32).exp()).abs() < 1e-6);
@@ -1047,8 +1047,8 @@ mod tests {
 
     #[test]
     fn steps_alone_do_not_decay_heat() {
-        let mut animator = PokeAnimator::new();
-        animator.poke(TapEffect::COMIC);
+        let mut animator = TapAnimator::new();
+        animator.tap(TapEffect::COMIC);
         let heat = animator.combo_heat;
         animator.step(0.016, 1.0);
         assert_eq!(animator.combo_heat, heat);
@@ -1058,9 +1058,9 @@ mod tests {
     }
 
     #[test]
-    fn a_poked_animator_settles_again() {
-        let mut animator = PokeAnimator::new();
-        animator.poke(TapEffect::WINTER);
+    fn a_tapped_animator_settles_again() {
+        let mut animator = TapAnimator::new();
+        animator.tap(TapEffect::WINTER);
         for _ in 0..200 {
             animator.decay_heat(0.05);
             animator.step(0.05, 1.0);

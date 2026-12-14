@@ -31,7 +31,7 @@ impl AudioEngine {
         &self.wav_data[preset.as_index()]
     }
 
-    pub fn play_poke(&self, combo_heat: f32, preset: SoundPreset, volume: u8) {
+    pub fn play_tap(&self, combo_heat: f32, preset: SoundPreset, volume: u8) {
         if volume == 0 {
             return;
         }
@@ -268,13 +268,13 @@ mod tests {
 
     #[test]
     #[ignore = "opens OS audio output stream"]
-    fn play_poke_accepts_every_preset() {
+    fn play_tap_accepts_every_preset() {
         let engine = AudioEngine::new();
         for preset in CLICK_SOUNDS
             .iter()
             .map(|binding| SoundPreset::from_id(binding.id).unwrap())
         {
-            engine.play_poke(4.0, preset, 50);
+            engine.play_tap(4.0, preset, 50);
         }
     }
 }

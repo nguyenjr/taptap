@@ -272,6 +272,26 @@ fn record_failure(message: &str, detail: &str) -> String {
     message.to_string()
 }
 
+const WM_APP_SETTINGCHANGE: u32 = WM_APP + WM_SETTINGCHANGE;
+const WM_APP_THEMECHANGED: u32 = WM_APP + WM_THEMECHANGED;
+const WM_APP_DWMCOLORIZATIONCOLORCHANGED: u32 = WM_APP + WM_DWMCOLORIZATIONCOLORCHANGED;
+
+/// Whether a queued message should trigger a live Windows Theme and system
+/// accent reload. Top-level window procedures receive these broadcasts via
+/// `SendMessage` rather than the thread queue, so `settings_wnd_proc` forwards
+/// them as `WM_APP + msg`.
+fn is_theme_change_message(message: u32) -> bool {
+    matches!(
+        message,
+        WM_SETTINGCHANGE
+            | WM_THEMECHANGED
+            | WM_DWMCOLORIZATIONCOLORCHANGED
+            | WM_APP_SETTINGCHANGE
+            | WM_APP_THEMECHANGED
+            | WM_APP_DWMCOLORIZATIONCOLORCHANGED
+    )
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -497,10 +517,7 @@ impl Platform for Win32Platform {
                 return None;
             }
 
-            if matches!(
-                self.msg.message,
-                WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED
-            ) {
+            if is_theme_change_message(self.msg.message) {
                 self.apply_theme();
                 continue;
             }
@@ -783,10 +800,25 @@ fn main() {
         RegisterClassExW(&wc);
 
         let settings_class: PCWSTR = w!("TapTapSettingsWindowClass");
+        let load_app_icon = |cx_metric, cy_metric| {
+            LoadImageW(
+                instance,
+                PCWSTR(std::ptr::without_provenance(1)),
+                IMAGE_ICON,
+                GetSystemMetrics(cx_metric),
+                GetSystemMetrics(cy_metric),
+                LR_SHARED,
+            )
+            .ok()
+            .map(|handle| HICON(handle.0))
+            .unwrap_or_default()
+        };
         let settings_wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(settings_wnd_proc),
             hInstance: instance,
+            hIcon: load_app_icon(SM_CXICON, SM_CYICON),
+            hIconSm: load_app_icon(SM_CXSMICON, SM_CYSMICON),
             lpszClassName: settings_class,
             ..Default::default()
         };
@@ -864,6 +896,24 @@ mod tests {
     #[test]
     fn duplicate_launch_message_names_the_running_instance() {
         assert!(duplicate_launch_message().contains("already running"));
+    }
+
+    #[test]
+    fn theme_change_messages_include_forwarded_window_proc_messages() {
+        for msg in [
+            WM_SETTINGCHANGE,
+            WM_THEMECHANGED,
+            WM_DWMCOLORIZATIONCOLORCHANGED,
+        ] {
+            assert!(is_theme_change_message(msg), "raw msg {msg} should match");
+            assert!(
+                is_theme_change_message(WM_APP + msg),
+                "forwarded WM_APP+{msg} should match"
+            );
+        }
+        assert!(!is_theme_change_message(WM_APP_PAUSE_INPUT));
+        assert!(!is_theme_change_message(WM_APP + WM_DPICHANGED));
+        assert!(!is_theme_change_message(WM_COMMAND));
     }
 
     #[test]

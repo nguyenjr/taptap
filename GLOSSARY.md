@@ -32,20 +32,20 @@ _Avoid_: Enabled, on, running
 The state where left and right mouse clicks are suppressed while the Hand keeps animating and playing sounds, so you can point at things without activating them. Middle-click, the back/forward buttons, and scrolling still work. Applies only while Active.
 _Avoid_: Click-blocking mode, pointing mode
 
-**Poke**:
+**Tap**:
 The Hand's animated strike in response to a click.
-_Avoid_: Click, strike, hit
+_Avoid_: Click, strike, hit, poke
 
 **Combo Heat**:
-The buildup from rapid Pokes that makes the Hand's animation and sound more intense.
+The buildup from rapid Taps that makes the Hand's animation and sound more intense.
 _Avoid_: Heat, combo meter, streak
 
 **Impact**:
-The visual drawn around the fingertip during a Poke, shaped by the Tap Effect.
+The visual drawn around the fingertip during a Tap, shaped by the Tap Effect.
 _Avoid_: Burst, effect, ray
 
 **Tap Effect**:
-The selectable style of Impact drawn during a Poke.
+The selectable style of Impact drawn during a Tap.
 _Avoid_: Effect, particle, theme
 
 **Comic**:
@@ -57,7 +57,7 @@ A Tap Effect that draws outlined snowflakes and a frost ring instead of rays.
 _Avoid_: Snow, snowflake effect
 
 **Click Sound**:
-The sound played when the Hand Pokes.
+The sound played when the Hand Taps.
 _Avoid_: Audio preset, sound effect
 
 **Hand Style**:
