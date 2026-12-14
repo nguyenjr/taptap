@@ -10,8 +10,8 @@ use crate::settings::{
 use crate::status_window::pointer_monitor_placement;
 use crate::tap_effect::{TapEffect, TAP_EFFECTS};
 use crate::theme::{
-    active_palette, allow_dark_mode, resolve_theme_mode, rgb_to_colorref, set_title_bar_theme,
-    set_window_theme, wide_text, ThemeMode, ThemePalette,
+    active_palette, allow_dark_mode, apply_window_chrome, resolve_theme_mode, rgb_to_colorref,
+    set_title_bar_theme, set_window_theme, wide_text, ThemeMode, ThemePalette,
 };
 use crate::{COMMON_CONTROLS, HOTKEY_CAPTURE_ACTIVE};
 use std::cell::RefCell;
@@ -21,11 +21,11 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, EnumFontFamiliesExW,
-    FillRect, GetDC, GetTextMetricsW, InvalidateRect, RedrawWindow, ReleaseDC, SelectObject,
-    SetBkColor, SetBkMode, SetTextColor, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DEFAULT_QUALITY, FF_DONTCARE, FW_REGULAR, FW_SEMIBOLD, HBRUSH, HDC, HFONT, LOGFONTW,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, TEXTMETRICW,
-    TRANSPARENT,
+    FillRect, GetDC, GetStockObject, GetTextMetricsW, InvalidateRect, RedrawWindow, ReleaseDC,
+    SelectObject, SetBkColor, SetBkMode, SetTextColor, BLACK_BRUSH, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY, FF_DONTCARE, FW_REGULAR, FW_SEMIBOLD, HBRUSH,
+    HDC, HFONT, LOGFONTW, OUT_DEFAULT_PRECIS, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE,
+    RDW_INVALIDATE, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
     GetComboBoxInfo, InitCommonControlsEx, COMBOBOXINFO, EM_SETRECT, ICC_BAR_CLASSES,
@@ -252,7 +252,7 @@ pub(crate) unsafe extern "system" fn settings_wnd_proc(
         if !ptr.is_null() {
             let mut rect = RECT::default();
             let _ = GetClientRect(hwnd, &mut rect);
-            let _ = FillRect(HDC(wparam.0 as *mut _), &rect, (*ptr).bg_brush);
+            let _ = FillRect(HDC(wparam.0 as *mut _), &rect, (*ptr).background_brush());
             return LRESULT(1);
         }
     }
@@ -261,7 +261,7 @@ pub(crate) unsafe extern "system" fn settings_wnd_proc(
         let mut ps = PAINTSTRUCT::default();
         let hdc = BeginPaint(hwnd, &mut ps);
         if !ptr.is_null() {
-            let _ = FillRect(hdc, &ps.rcPaint, (*ptr).bg_brush);
+            let _ = FillRect(hdc, &ps.rcPaint, (*ptr).background_brush());
         }
         let _ = EndPaint(hwnd, &ps);
         return LRESULT(0);
@@ -443,7 +443,18 @@ pub(crate) fn settings_intent(id: usize, notification: usize) -> SettingsIntent 
 struct SettingsThemeState {
     palette: ThemePalette,
     bg_brush: HBRUSH,
+    mica_active: bool,
     pending_dpi: Option<(f32, RECT)>,
+}
+
+impl SettingsThemeState {
+    unsafe fn background_brush(&self) -> HBRUSH {
+        if self.mica_active {
+            HBRUSH(GetStockObject(BLACK_BRUSH).0)
+        } else {
+            self.bg_brush
+        }
+    }
 }
 
 /// One Settings child control and its 96-DPI design rectangle, kept so the
@@ -849,6 +860,7 @@ impl SettingsDialog {
             let theme_state = Box::into_raw(Box::new(SettingsThemeState {
                 palette: initial_palette,
                 bg_brush: initial_brush,
+                mica_active: false,
                 pending_dpi: None,
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, theme_state as isize);
@@ -1141,6 +1153,9 @@ impl SettingsDialog {
     pub(crate) fn set_theme(&self, mode: ThemeMode) {
         let dark = mode == ThemeMode::Dark;
         let palette = active_palette(mode);
+        allow_dark_mode(self.hwnd, dark);
+        set_title_bar_theme(self.hwnd, dark);
+        let mica_active = apply_window_chrome(self.hwnd, mode);
         unsafe {
             let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut SettingsThemeState;
             if !ptr.is_null() {
@@ -1151,11 +1166,9 @@ impl SettingsDialog {
                 }
                 state.palette = palette;
                 state.bg_brush = new_brush;
+                state.mica_active = mica_active;
             }
         }
-
-        allow_dark_mode(self.hwnd, dark);
-        set_title_bar_theme(self.hwnd, dark);
 
         let (standard_subapp, combo_subapp, groupbox_theme, subid) = match mode {
             ThemeMode::Dark => ("DarkMode_Explorer", "DarkMode_CFD", ("", Some("")), None),

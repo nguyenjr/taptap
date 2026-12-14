@@ -6,7 +6,10 @@ use std::sync::{Once, OnceLock};
 use windows::core::{s, w, PCSTR, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{BOOL, COLORREF, ERROR_SUCCESS, HWND};
 use windows::Win32::Graphics::Dwm::{
-    DwmGetColorizationColor, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmExtendFrameIntoClientArea, DwmGetColorizationColor, DwmSetWindowAttribute,
+    DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWM_SYSTEMBACKDROP_TYPE,
+    DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
     GetSysColor, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT,
@@ -16,6 +19,7 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{
     RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD,
 };
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub(crate) fn colorref_to_rgb(color: u32) -> (u8, u8, u8) {
@@ -431,6 +435,76 @@ pub(crate) fn set_title_bar_theme(hwnd: HWND, dark: bool) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WindowChrome {
+    pub(crate) corner_preference: DWM_WINDOW_CORNER_PREFERENCE,
+    pub(crate) backdrop: DWM_SYSTEMBACKDROP_TYPE,
+    pub(crate) frame_margins: MARGINS,
+    pub(crate) requests_mica: bool,
+}
+
+pub(crate) fn window_chrome_for_mode(mode: ThemeMode) -> WindowChrome {
+    match mode {
+        ThemeMode::Light | ThemeMode::Dark => WindowChrome {
+            corner_preference: DWMWCP_ROUND,
+            backdrop: DWMSBT_MAINWINDOW,
+            frame_margins: MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
+            },
+            requests_mica: true,
+        },
+        ThemeMode::HighContrast => WindowChrome {
+            corner_preference: DWMWCP_ROUND,
+            backdrop: DWMSBT_NONE,
+            frame_margins: MARGINS {
+                cxLeftWidth: 0,
+                cxRightWidth: 0,
+                cyTopHeight: 0,
+                cyBottomHeight: 0,
+            },
+            requests_mica: false,
+        },
+    }
+}
+
+/// Applies Windows 11 rounded corners and Mica backdrop for `mode`, returning
+/// `true` only when Mica is requested and both the backdrop attribute and
+/// full-client frame extension succeed. Failures are ignored so Windows 10 and
+/// High Contrast fall back cleanly to a solid palette background.
+pub(crate) fn apply_window_chrome(hwnd: HWND, mode: ThemeMode) -> bool {
+    let chrome = window_chrome_for_mode(mode);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &chrome.corner_preference as *const DWM_WINDOW_CORNER_PREFERENCE
+                as *const std::ffi::c_void,
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        );
+
+        let backdrop_ok = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &chrome.backdrop as *const DWM_SYSTEMBACKDROP_TYPE as *const std::ffi::c_void,
+            std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+        )
+        .is_ok();
+
+        if chrome.requests_mica {
+            if !backdrop_ok {
+                return false;
+            }
+            DwmExtendFrameIntoClientArea(hwnd, &chrome.frame_margins).is_ok()
+        } else {
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &chrome.frame_margins);
+            false
+        }
+    }
+}
+
 pub(crate) fn wide_text(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -620,5 +694,48 @@ mod tests {
         // Dark mode hover and pressed step progressively toward the dark surface.
         assert!(relative_luminance(dark_hover) < relative_luminance(dark_accent));
         assert!(relative_luminance(dark_pressed) < relative_luminance(dark_hover));
+    }
+
+    #[test]
+    fn light_and_dark_modes_request_mica_and_rounded_corners() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let chrome = window_chrome_for_mode(mode);
+            assert!(chrome.requests_mica);
+            assert_eq!(chrome.corner_preference, DWMWCP_ROUND);
+            assert_eq!(chrome.backdrop, DWMSBT_MAINWINDOW);
+            assert_eq!(
+                chrome.frame_margins,
+                MARGINS {
+                    cxLeftWidth: -1,
+                    cxRightWidth: -1,
+                    cyTopHeight: -1,
+                    cyBottomHeight: -1,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn high_contrast_mode_disables_mica_and_resets_frame_margins() {
+        let chrome = window_chrome_for_mode(ThemeMode::HighContrast);
+        assert!(!chrome.requests_mica);
+        assert_eq!(chrome.corner_preference, DWMWCP_ROUND);
+        assert_eq!(chrome.backdrop, DWMSBT_NONE);
+        assert_eq!(
+            chrome.frame_margins,
+            MARGINS {
+                cxLeftWidth: 0,
+                cxRightWidth: 0,
+                cyTopHeight: 0,
+                cyBottomHeight: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn apply_window_chrome_treats_dwm_failures_as_non_fatal_fallback() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::HighContrast] {
+            assert!(!apply_window_chrome(HWND::default(), mode));
+        }
     }
 }
