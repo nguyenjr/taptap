@@ -272,6 +272,26 @@ fn record_failure(message: &str, detail: &str) -> String {
     message.to_string()
 }
 
+const WM_APP_SETTINGCHANGE: u32 = WM_APP + WM_SETTINGCHANGE;
+const WM_APP_THEMECHANGED: u32 = WM_APP + WM_THEMECHANGED;
+const WM_APP_DWMCOLORIZATIONCOLORCHANGED: u32 = WM_APP + WM_DWMCOLORIZATIONCOLORCHANGED;
+
+/// Whether a queued message should trigger a live Windows Theme and system
+/// accent reload. Top-level window procedures receive these broadcasts via
+/// `SendMessage` rather than the thread queue, so `wnd_proc` and
+/// `settings_wnd_proc` forward them as `WM_APP + msg`.
+fn is_theme_change_message(message: u32) -> bool {
+    matches!(
+        message,
+        WM_SETTINGCHANGE
+            | WM_THEMECHANGED
+            | WM_DWMCOLORIZATIONCOLORCHANGED
+            | WM_APP_SETTINGCHANGE
+            | WM_APP_THEMECHANGED
+            | WM_APP_DWMCOLORIZATIONCOLORCHANGED
+    )
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -281,6 +301,12 @@ unsafe extern "system" fn wnd_proc(
     if msg == WM_DPICHANGED {
         let _ = PostMessageW(hwnd, WM_APP + WM_DPICHANGED, wparam, LPARAM(0));
         return LRESULT(0);
+    }
+    if matches!(
+        msg,
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED
+    ) {
+        let _ = PostMessageW(hwnd, WM_APP + msg, WPARAM(0), LPARAM(0));
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
@@ -497,10 +523,7 @@ impl Platform for Win32Platform {
                 return None;
             }
 
-            if matches!(
-                self.msg.message,
-                WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED
-            ) {
+            if is_theme_change_message(self.msg.message) {
                 self.apply_theme();
                 continue;
             }
@@ -864,6 +887,24 @@ mod tests {
     #[test]
     fn duplicate_launch_message_names_the_running_instance() {
         assert!(duplicate_launch_message().contains("already running"));
+    }
+
+    #[test]
+    fn theme_change_messages_include_forwarded_window_proc_messages() {
+        for msg in [
+            WM_SETTINGCHANGE,
+            WM_THEMECHANGED,
+            WM_DWMCOLORIZATIONCOLORCHANGED,
+        ] {
+            assert!(is_theme_change_message(msg), "raw msg {msg} should match");
+            assert!(
+                is_theme_change_message(WM_APP + msg),
+                "forwarded WM_APP+{msg} should match"
+            );
+        }
+        assert!(!is_theme_change_message(WM_APP_PAUSE_INPUT));
+        assert!(!is_theme_change_message(WM_APP + WM_DPICHANGED));
+        assert!(!is_theme_change_message(WM_COMMAND));
     }
 
     #[test]

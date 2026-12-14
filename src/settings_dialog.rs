@@ -16,14 +16,16 @@ use crate::theme::{
 use crate::{COMMON_CONTROLS, HOTKEY_CAPTURE_ACTIVE};
 use std::cell::RefCell;
 use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetDC,
-    GetStockObject, GetTextMetricsW, InvalidateRect, RedrawWindow, ReleaseDC, SelectObject,
-    SetBkColor, SetBkMode, SetTextColor, BLACK_BRUSH, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DEFAULT_QUALITY, FF_DONTCARE, HBRUSH, HDC, HFONT, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, TEXTMETRICW, TRANSPARENT,
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, EnumFontFamiliesExW,
+    FillRect, GetDC, GetStockObject, GetTextMetricsW, InvalidateRect, RedrawWindow, ReleaseDC,
+    SelectObject, SetBkColor, SetBkMode, SetTextColor, BLACK_BRUSH, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY, FF_DONTCARE, FW_REGULAR, FW_SEMIBOLD, HBRUSH,
+    HDC, HFONT, LOGFONTW, OUT_DEFAULT_PRECIS, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE,
+    RDW_INVALIDATE, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
     GetComboBoxInfo, InitCommonControlsEx, COMBOBOXINFO, EM_SETRECT, ICC_BAR_CLASSES,
@@ -75,14 +77,100 @@ pub(crate) fn resize_combo_dropdown(combo: HWND) {
     }
 }
 
-fn create_settings_font(dpi: f32) -> HFONT {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FontRole {
+    Title,
+    Section,
+    Body,
+}
+
+/// Resolves the GDI font face name for a Settings typography role, explicitly
+/// falling back to `"Segoe UI"` when Segoe UI Variable is absent (Windows 10)
+/// because `CreateFontW` would otherwise substitute `Arial`.
+pub(crate) fn resolve_font_face(
+    role: FontRole,
+    has_variable_display: bool,
+    has_variable_text: bool,
+) -> &'static str {
+    match role {
+        FontRole::Title if has_variable_display => "Segoe UI Variable Display",
+        FontRole::Section | FontRole::Body if has_variable_text => "Segoe UI Variable Text",
+        _ => "Segoe UI",
+    }
+}
+
+/// Returns `(height, weight)` for `CreateFontW` using negative character em
+/// heights scaled by `dpi`.
+pub(crate) fn font_spec(role: FontRole, dpi: f32) -> (i32, i32) {
+    let (px, weight) = match role {
+        FontRole::Title => (24.0, FW_SEMIBOLD.0 as i32),
+        FontRole::Section => (13.0, FW_SEMIBOLD.0 as i32),
+        FontRole::Body => (14.0, FW_REGULAR.0 as i32),
+    };
+    (-(px * dpi).round() as i32, weight)
+}
+
+fn is_font_family_available(family: &str) -> bool {
+    unsafe extern "system" fn enum_proc(
+        _lpelfe: *const LOGFONTW,
+        _lpntme: *const TEXTMETRICW,
+        _font_type: u32,
+        lparam: LPARAM,
+    ) -> i32 {
+        let found = &mut *(lparam.0 as *mut bool);
+        *found = true;
+        0
+    }
+
+    unsafe {
+        let hdc = GetDC(None);
+        if hdc.is_invalid() {
+            return false;
+        }
+        let mut lf = LOGFONTW {
+            lfCharSet: DEFAULT_CHARSET,
+            ..Default::default()
+        };
+        for (dst, src) in lf.lfFaceName.iter_mut().zip(family.encode_utf16()) {
+            *dst = src;
+        }
+        let mut found = false;
+        EnumFontFamiliesExW(
+            hdc,
+            &lf,
+            Some(enum_proc),
+            LPARAM(&mut found as *mut bool as isize),
+            0,
+        );
+        let _ = ReleaseDC(None, hdc);
+        found
+    }
+}
+
+fn has_variable_display_font() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| is_font_family_available("Segoe UI Variable Display"))
+}
+
+fn has_variable_text_font() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| is_font_family_available("Segoe UI Variable Text"))
+}
+
+fn create_font_for_role(role: FontRole, dpi: f32) -> HFONT {
+    let (height, weight) = font_spec(role, dpi);
+    let face = wide_text(resolve_font_face(
+        role,
+        has_variable_display_font(),
+        has_variable_text_font(),
+    ));
     unsafe {
         CreateFontW(
-            (14.0 * dpi) as i32,
+            height,
             0,
             0,
             0,
-            400,
+            weight,
             0,
             0,
             0,
@@ -91,9 +179,55 @@ fn create_settings_font(dpi: f32) -> HFONT {
             CLIP_DEFAULT_PRECIS.0 as u32,
             DEFAULT_QUALITY.0 as u32,
             (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-            w!("Segoe UI"),
+            PCWSTR(face.as_ptr()),
         )
     }
+}
+
+#[derive(Default)]
+pub(crate) struct SettingsFonts {
+    pub(crate) title: HFONT,
+    pub(crate) section: HFONT,
+    pub(crate) body: HFONT,
+}
+
+impl SettingsFonts {
+    fn new(dpi: f32) -> Self {
+        Self {
+            title: create_font_for_role(FontRole::Title, dpi),
+            section: create_font_for_role(FontRole::Section, dpi),
+            body: create_font_for_role(FontRole::Body, dpi),
+        }
+    }
+
+    fn for_role(&self, role: FontRole) -> HFONT {
+        match role {
+            FontRole::Title => self.title,
+            FontRole::Section => self.section,
+            FontRole::Body => self.body,
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        !self.title.0.is_null() && !self.section.0.is_null() && !self.body.0.is_null()
+    }
+
+    fn delete(&mut self) {
+        unsafe {
+            for font in [&mut self.title, &mut self.section, &mut self.body] {
+                if !font.0.is_null() {
+                    let _ = DeleteObject(*font);
+                    *font = HFONT::default();
+                }
+            }
+        }
+    }
+}
+
+/// Top padding for `EM_SETRECT` that centers uppercase/digit ink (spanning
+/// `internal_leading..ascent`) vertically inside a single-line multiline `Edit`.
+pub(crate) fn edit_vertical_padding(client_height: i32, ascent: i32, internal_leading: i32) -> i32 {
+    ((client_height - ascent - internal_leading) / 2).max(0)
 }
 
 fn conflict_warning_text(map: HotkeyMap, other: Hotkey) -> String {
@@ -167,6 +301,12 @@ pub(crate) unsafe extern "system" fn settings_wnd_proc(
     {
         let _ = PostMessageW(hwnd, WM_APP + msg, wparam, lparam);
         return LRESULT(0);
+    }
+    if matches!(
+        msg,
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED
+    ) {
+        let _ = PostMessageW(hwnd, WM_APP + msg, WPARAM(0), LPARAM(0));
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
@@ -325,6 +465,7 @@ struct SettingsControl {
     y: i32,
     width: i32,
     height: i32,
+    font_role: FontRole,
 }
 
 pub(crate) struct SettingsDialog {
@@ -343,7 +484,7 @@ pub(crate) struct SettingsDialog {
     size_label: HWND,
     volume_label: HWND,
     warning: HWND,
-    font: HFONT,
+    fonts: SettingsFonts,
     capturing: Option<Hotkey>,
     capture_mods: Modifiers,
 }
@@ -399,7 +540,7 @@ impl SettingsDialog {
             )
             .map_err(|error| format!("Could not create Settings window: {error:?}"))?;
 
-            let font = create_settings_font(dpi);
+            let mut fonts = SettingsFonts::new(dpi);
 
             let creation_error = RefCell::new(None::<String>);
             let mut controls = Vec::new();
@@ -415,6 +556,13 @@ impl SettingsDialog {
                              h: i32,
                              id: usize| {
                 let label = wide_text(text);
+                let is_groupbox =
+                    class.as_wide() == w!("Button").as_wide() && style.0 == BS_GROUPBOX as u32;
+                let font_role = if is_groupbox {
+                    FontRole::Section
+                } else {
+                    FontRole::Body
+                };
                 let is_tab_stop = id != 0 && id != ID_WARNING;
                 let tab_stop = if is_tab_stop {
                     WS_TABSTOP
@@ -436,6 +584,7 @@ impl SettingsDialog {
                     None,
                 ) {
                     Ok(control) => {
+                        let font = fonts.for_role(font_role);
                         SendMessageW(control, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
                         control
                     }
@@ -451,9 +600,10 @@ impl SettingsDialog {
                     y,
                     width: w,
                     height: h,
+                    font_role,
                 });
                 child_hwnds.push(control);
-                if class.as_wide() == w!("Button").as_wide() && style.0 == BS_GROUPBOX as u32 {
+                if is_groupbox {
                     groupbox_hwnds.push(control);
                 }
                 if is_tab_stop {
@@ -699,7 +849,7 @@ impl SettingsDialog {
             );
 
             if let Some(error) = creation_error.borrow_mut().take() {
-                let _ = DeleteObject(font);
+                fonts.delete();
                 let _ = DestroyWindow(hwnd);
                 return Err(error);
             }
@@ -731,7 +881,7 @@ impl SettingsDialog {
                 size_label,
                 volume_label,
                 warning,
-                font,
+                fonts,
                 capturing: None,
                 capture_mods: Modifiers::default(),
             };
@@ -832,7 +982,7 @@ impl SettingsDialog {
     pub(crate) fn center_edit_vertically(&self, edit: HWND) {
         unsafe {
             let hdc = GetDC(edit);
-            let old_font = SelectObject(hdc, self.font);
+            let old_font = SelectObject(hdc, self.fonts.body);
             let mut tm = TEXTMETRICW::default();
             let ok = GetTextMetricsW(hdc, &mut tm).as_bool();
             let _ = SelectObject(hdc, old_font);
@@ -843,7 +993,7 @@ impl SettingsDialog {
             let mut client = RECT::default();
             let _ = GetClientRect(edit, &mut client);
             let client_height = client.bottom - client.top;
-            let top_pad = ((client_height - tm.tmHeight) / 2 - 2).max(0);
+            let top_pad = edit_vertical_padding(client_height, tm.tmAscent, tm.tmInternalLeading);
             let mut rect = RECT {
                 left: client.left + 4,
                 top: top_pad,
@@ -1254,18 +1404,16 @@ impl SettingsDialog {
     /// `WM_DPICHANGED`.
     pub(crate) fn relayout(&mut self, dpi: f32, suggested: RECT) {
         unsafe {
-            let font = create_settings_font(dpi);
-            if !font.0.is_null() {
-                let old = std::mem::replace(&mut self.font, font);
+            let mut fonts = SettingsFonts::new(dpi);
+            if fonts.is_valid() {
+                let mut old = std::mem::replace(&mut self.fonts, fonts);
                 for control in &self.controls {
-                    SendMessageW(
-                        control.hwnd,
-                        WM_SETFONT,
-                        WPARAM(self.font.0 as usize),
-                        LPARAM(1),
-                    );
+                    let font = self.fonts.for_role(control.font_role);
+                    SendMessageW(control.hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
                 }
-                let _ = DeleteObject(old);
+                old.delete();
+            } else {
+                fonts.delete();
             }
             for control in &self.controls {
                 let rect = scaled_rect(control.x, control.y, control.width, control.height, dpi);
@@ -1329,7 +1477,7 @@ impl Drop for SettingsDialog {
                     let _ = DeleteObject(state.bg_brush);
                 }
             }
-            let _ = DeleteObject(self.font);
+            self.fonts.delete();
             let _ = DestroyWindow(self.hwnd);
         }
     }
@@ -1509,7 +1657,7 @@ mod tests {
             size_label: HWND::default(),
             volume_label: HWND::default(),
             warning: HWND::default(),
-            font: HFONT::default(),
+            fonts: SettingsFonts::default(),
             capturing: None,
             capture_mods: Modifiers::default(),
         };
@@ -1613,7 +1761,7 @@ mod tests {
             );
 
             let hdc_edit = GetDC(edit);
-            let old_font = SelectObject(hdc_edit, dialog.font);
+            let old_font = SelectObject(hdc_edit, dialog.fonts.body);
             let mut tm = TEXTMETRICW::default();
             let _ = GetTextMetricsW(hdc_edit, &mut tm);
             let _ = SelectObject(hdc_edit, old_font);
@@ -1721,5 +1869,52 @@ mod tests {
         );
         assert!(!text.contains("{}"));
         assert!(text.contains(&format_hotkey_spec(map.spec(Hotkey::ToggleActive))));
+    }
+
+    #[test]
+    fn font_face_falls_back_to_segoe_ui_when_variable_is_unavailable() {
+        assert_eq!(
+            resolve_font_face(FontRole::Title, true, true),
+            "Segoe UI Variable Display"
+        );
+        assert_eq!(
+            resolve_font_face(FontRole::Section, true, true),
+            "Segoe UI Variable Text"
+        );
+        assert_eq!(
+            resolve_font_face(FontRole::Body, true, true),
+            "Segoe UI Variable Text"
+        );
+
+        assert_eq!(resolve_font_face(FontRole::Title, false, false), "Segoe UI");
+        assert_eq!(
+            resolve_font_face(FontRole::Section, false, false),
+            "Segoe UI"
+        );
+        assert_eq!(resolve_font_face(FontRole::Body, false, false), "Segoe UI");
+
+        assert_eq!(resolve_font_face(FontRole::Title, false, true), "Segoe UI");
+        assert_eq!(
+            resolve_font_face(FontRole::Body, false, true),
+            "Segoe UI Variable Text"
+        );
+    }
+
+    #[test]
+    fn font_specs_scale_negative_em_heights_and_weights_by_role() {
+        assert_eq!(font_spec(FontRole::Title, 1.0), (-24, 600));
+        assert_eq!(font_spec(FontRole::Section, 1.0), (-13, 600));
+        assert_eq!(font_spec(FontRole::Body, 1.0), (-14, 400));
+
+        assert_eq!(font_spec(FontRole::Title, 1.5), (-36, 600));
+        assert_eq!(font_spec(FontRole::Section, 1.5), (-20, 600));
+        assert_eq!(font_spec(FontRole::Body, 1.5), (-21, 400));
+    }
+
+    #[test]
+    fn edit_vertical_padding_centers_cap_height_inside_client_rect() {
+        assert_eq!(edit_vertical_padding(22, 15, 5), 1);
+        assert_eq!(edit_vertical_padding(24, 15, 5), 2);
+        assert_eq!(edit_vertical_padding(18, 15, 5), 0);
     }
 }
