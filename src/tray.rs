@@ -44,6 +44,14 @@ impl MenuBinding {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn menu_labels() -> Vec<String> {
+    menu_bindings()
+        .into_iter()
+        .map(|binding| binding.label())
+        .collect()
+}
+
 fn menu_bindings() -> Vec<MenuBinding> {
     let mut bindings = vec![
         MenuBinding {
