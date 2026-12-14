@@ -197,7 +197,6 @@ pub(crate) struct SystemColors {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // New card/accent/control tokens are consumed by downstream Settings modernization tickets.
 pub(crate) struct ThemePalette {
     pub(crate) window_bg: (u8, u8, u8),
     pub(crate) text_fg: (u8, u8, u8),
