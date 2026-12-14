@@ -302,6 +302,26 @@ pub(crate) fn static_text_color(ctrl_id: usize, palette: ThemePalette) -> (u8, u
     }
 }
 
+/// Hover tooltip copy for interactive Settings controls, aligned with
+/// `GLOSSARY.md`.
+pub(crate) fn control_tooltip_text(id: usize) -> Option<&'static str> {
+    match id {
+        ID_STYLE_COMBO => Some("Choose the Hand appearance shown by the Overlay."),
+        ID_SIZE_SLIDER => Some("Adjust how large the Hand appears (50%–200%)."),
+        ID_SIZE_LABEL => Some("Type a Hand Size percentage (50%–200%) and press Enter."),
+        ID_EFFECT_COMBO => {
+            Some("Choose the Impact visual drawn around the fingertip during a Poke.")
+        }
+        ID_SOUND_COMBO => Some("Choose the sound played when the Hand Pokes."),
+        ID_VOLUME_SLIDER => Some("Adjust Click Sound loudness (0%–100%)."),
+        ID_VOLUME_LABEL => Some("Type a Volume percentage (0%–100%) and press Enter."),
+        ID_RESTORE_DEFAULTS => Some("Reset all settings and Global Hotkeys to their defaults."),
+        ID_CLOSE => Some("Save changes and close Settings."),
+        _ if hotkey_index(id).is_some() => Some("Click a hotkey to change it."),
+        _ => None,
+    }
+}
+
 /// Foreground color for the borderless value `Edit` controls: muted in Light
 /// and Dark modes, full system text color in High Contrast for legibility.
 pub(crate) fn edit_text_color(mode: ThemeMode, palette: ThemePalette) -> (u8, u8, u8) {
@@ -1307,6 +1327,63 @@ unsafe fn combo_item_text(combo: HWND, item_id: u32) -> String {
     }
 }
 
+unsafe fn paint_combo_face(combo: HWND, hdc: HDC, rc: RECT, state: &SettingsThemeState) {
+    let w = rc.right - rc.left;
+    let h = rc.bottom - rc.top;
+    if w <= 0 || h <= 0 {
+        return;
+    }
+
+    let font = HFONT(SendMessageW(combo, WM_GETFONT, WPARAM(0), LPARAM(0)).0 as *mut _);
+    let sel = SendMessageW(combo, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+    let text = if sel >= 0 {
+        combo_item_text(combo, sel as u32)
+    } else {
+        String::new()
+    };
+    let hovered = state.interaction.hovered_button == Some(combo);
+    let dropped = SendMessageW(combo, CB_GETDROPPEDSTATE, WPARAM(0), LPARAM(0)).0 != 0;
+    let focused = GetFocus() == combo || dropped;
+    let Some(pixmap) =
+        render_combo_pixmap(w as u32, h as u32, hovered, focused, state.render_theme())
+    else {
+        return;
+    };
+    let style = combo_face_style(hovered, focused, state.mode, state.palette);
+    let pad_left = (12.0 * state.dpi).round() as i32;
+    let pad_right = (28.0 * state.dpi).round() as i32;
+    let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+
+    let mut buf_dc = HDC::default();
+    let hbp = BeginBufferedPaint(hdc, &rc, BPBF_TOPDOWNDIB, None, &mut buf_dc);
+    let target_dc = if hbp != 0 { buf_dc } else { hdc };
+    draw_pixmap_to_hdc(target_dc, rc.left, rc.top, &pixmap);
+    if !text.is_empty() {
+        let old_font = if !font.0.is_null() {
+            Some(SelectObject(target_dc, font))
+        } else {
+            None
+        };
+        SetBkMode(target_dc, TRANSPARENT);
+        SetTextColor(target_dc, rgb_to_colorref(style.text));
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        let mut text_rc = RECT {
+            left: rc.left + pad_left,
+            top: rc.top,
+            right: (rc.right - pad_right).max(rc.left + pad_left),
+            bottom: rc.bottom,
+        };
+        DrawTextW(target_dc, &mut wide, &mut text_rc, flags);
+        if let Some(old) = old_font {
+            let _ = SelectObject(target_dc, old);
+        }
+    }
+    if hbp != 0 {
+        let _ = BufferedPaintSetAlpha(hbp, None, 255);
+        let _ = EndBufferedPaint(hbp, true);
+    }
+}
+
 unsafe fn draw_owner_combo(dis: &DRAWITEMSTRUCT, state: &SettingsThemeState) {
     let rc = dis.rcItem;
     let w = rc.right - rc.left;
@@ -1315,54 +1392,19 @@ unsafe fn draw_owner_combo(dis: &DRAWITEMSTRUCT, state: &SettingsThemeState) {
         return;
     }
 
-    let font = HFONT(SendMessageW(dis.hwndItem, WM_GETFONT, WPARAM(0), LPARAM(0)).0 as *mut _);
     let item_state = dis.itemState.0;
     let is_face = (item_state & ODS_COMBOBOXEDIT.0) != 0 || dis.itemID == u32::MAX;
+    if is_face {
+        // `combo_hover_wnd_proc` owns full-client `WM_PAINT` so ComCtl32's native
+        // frame and second chevron are never drawn underneath.
+        let _ = InvalidateRect(dis.hwndItem, None, false);
+        return;
+    }
+
+    let font = HFONT(SendMessageW(dis.hwndItem, WM_GETFONT, WPARAM(0), LPARAM(0)).0 as *mut _);
     let text = combo_item_text(dis.hwndItem, dis.itemID);
     let pad_left = (12.0 * state.dpi).round() as i32;
     let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
-
-    if is_face {
-        let hovered = state.interaction.hovered_button == Some(dis.hwndItem);
-        let focused = (item_state & ODS_FOCUS.0) != 0;
-        let Some(pixmap) =
-            render_combo_pixmap(w as u32, h as u32, hovered, focused, state.render_theme())
-        else {
-            return;
-        };
-        let style = combo_face_style(hovered, focused, state.mode, state.palette);
-        let pad_right = (28.0 * state.dpi).round() as i32;
-
-        let mut buf_dc = HDC::default();
-        let hbp = BeginBufferedPaint(dis.hDC, &rc, BPBF_TOPDOWNDIB, None, &mut buf_dc);
-        let target_dc = if hbp != 0 { buf_dc } else { dis.hDC };
-        draw_pixmap_to_hdc(target_dc, rc.left, rc.top, &pixmap);
-        if !text.is_empty() {
-            let old_font = if !font.0.is_null() {
-                Some(SelectObject(target_dc, font))
-            } else {
-                None
-            };
-            SetBkMode(target_dc, TRANSPARENT);
-            SetTextColor(target_dc, rgb_to_colorref(style.text));
-            let mut wide: Vec<u16> = text.encode_utf16().collect();
-            let mut text_rc = RECT {
-                left: rc.left + pad_left,
-                top: rc.top,
-                right: (rc.right - pad_right).max(rc.left + pad_left),
-                bottom: rc.bottom,
-            };
-            DrawTextW(target_dc, &mut wide, &mut text_rc, flags);
-            if let Some(old) = old_font {
-                let _ = SelectObject(target_dc, old);
-            }
-        }
-        if hbp != 0 {
-            let _ = BufferedPaintSetAlpha(hbp, None, 255);
-            let _ = EndBufferedPaint(hbp, true);
-        }
-        return;
-    }
 
     let selected = (item_state & ODS_SELECTED.0) != 0;
     let (bg, fg) = combo_item_colors(selected, state.palette);
@@ -1555,14 +1597,8 @@ unsafe fn parent_mica_active(hwnd: HWND) -> bool {
         .unwrap_or(false)
 }
 
-unsafe extern "system" fn button_hover_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe fn track_control_hover(hwnd: HWND, msg: u32) {
     match msg {
-        WM_ERASEBKGND => return LRESULT(1),
         WM_MOUSEMOVE => {
             if let Ok(parent) = GetParent(hwnd) {
                 let ptr = GetWindowLongPtrW(parent, GWLP_USERDATA) as *mut SettingsThemeState;
@@ -1600,9 +1636,57 @@ unsafe extern "system" fn button_hover_wnd_proc(
         }
         _ => {}
     }
+}
+
+unsafe extern "system" fn button_hover_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_ERASEBKGND {
+        return LRESULT(1);
+    }
+    track_control_hover(hwnd, msg);
 
     let prev_proc = read_and_maybe_uninstall_subclass(hwnd, msg);
     call_subclass_prev(prev_proc, hwnd, msg, wparam, lparam)
+}
+
+unsafe extern "system" fn combo_hover_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_ERASEBKGND {
+        return LRESULT(1);
+    }
+    if msg == WM_PAINT {
+        let mut ps = PAINTSTRUCT::default();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        if let Ok(parent) = GetParent(hwnd) {
+            let ptr = GetWindowLongPtrW(parent, GWLP_USERDATA) as *const SettingsThemeState;
+            if !ptr.is_null() {
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                paint_combo_face(hwnd, hdc, rc, &*ptr);
+            }
+        }
+        let _ = EndPaint(hwnd, &ps);
+        return LRESULT(0);
+    }
+    track_control_hover(hwnd, msg);
+
+    let prev_proc = read_and_maybe_uninstall_subclass(hwnd, msg);
+    let result = call_subclass_prev(prev_proc, hwnd, msg, wparam, lparam);
+    if matches!(
+        msg,
+        WM_SETFOCUS | WM_KILLFOCUS | WM_LBUTTONDOWN | WM_LBUTTONUP | CB_SETCURSEL
+    ) {
+        let _ = InvalidateRect(hwnd, None, false);
+    }
+    result
 }
 
 fn is_inside_any_card(y: i32) -> bool {
@@ -2897,6 +2981,7 @@ impl SettingsDialog {
             let mut volume_label = HWND::default();
             let mut warning = HWND::default();
             let mut hotkey_items = Vec::new();
+            let mut tooltip_targets = Vec::new();
             let mut outside_card_statics = Vec::new();
 
             for spec in settings_control_specs() {
@@ -2924,8 +3009,10 @@ impl SettingsDialog {
                     Ok(control) => {
                         let font = fonts.for_role(spec.font_role);
                         SendMessageW(control, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
-                        if matches!(spec.kind, ControlKind::Button | ControlKind::ComboBox) {
+                        if spec.kind == ControlKind::Button {
                             install_userdata_subclass(control, button_hover_wnd_proc);
+                        } else if spec.kind == ControlKind::ComboBox {
+                            install_userdata_subclass(control, combo_hover_wnd_proc);
                         } else if spec.kind == ControlKind::Edit {
                             install_userdata_subclass(control, edit_mica_wnd_proc);
                         } else if spec.kind == ControlKind::Static && !is_inside_any_card(spec.y) {
@@ -2965,6 +3052,9 @@ impl SettingsDialog {
                             hotkey_items.push((HOTKEYS_REGISTRY[index].hotkey, control));
                         }
                     }
+                }
+                if let Some(tip) = control_tooltip_text(spec.id) {
+                    tooltip_targets.push((control, tip));
                 }
             }
 
@@ -3041,13 +3131,13 @@ impl SettingsDialog {
             )
             .unwrap_or_default();
             if !tooltip.0.is_null() {
-                let mut tip_text = wide_text("Click a hotkey to change it.");
-                for (_, hotkey_hwnd) in &hotkey_items {
+                for (target_hwnd, tip) in &tooltip_targets {
+                    let mut tip_text = wide_text(tip);
                     let ti = TTTOOLINFOW {
                         cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
                         uFlags: TTF_SUBCLASS | TTF_IDISHWND,
                         hwnd,
-                        uId: hotkey_hwnd.0 as usize,
+                        uId: target_hwnd.0 as usize,
                         hinst: instance,
                         lpszText: PWSTR(tip_text.as_mut_ptr()),
                         ..Default::default()
@@ -5172,5 +5262,23 @@ mod tests {
             pixmap_rgba(&face, 125, 14),
             (dark.control_bg.0, dark.control_bg.1, dark.control_bg.2, 255)
         );
+    }
+
+    #[test]
+    fn every_tab_stop_control_has_a_glossary_compliant_tooltip() {
+        for spec in settings_control_specs()
+            .into_iter()
+            .filter(ControlSpec::is_tab_stop)
+        {
+            let tip = control_tooltip_text(spec.id)
+                .unwrap_or_else(|| panic!("missing tooltip for control id {}", spec.id));
+            assert!(!tip.is_empty());
+            assert!(
+                !tip.to_ascii_lowercase().contains("shortcut"),
+                "tooltip '{tip}' must follow GLOSSARY.md"
+            );
+        }
+        assert_eq!(control_tooltip_text(0), None);
+        assert_eq!(control_tooltip_text(ID_WARNING), None);
     }
 }
