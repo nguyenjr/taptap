@@ -10,7 +10,7 @@
 
 | Classic | Gingerbread |
 | :---: | :---: |
-| <img src="docs/assets/classic-idle.png" alt="Classic Hand" width="220" /> | <img src="docs/assets/gingerbread-idle.png" alt="Gingerbread Hand" width="220" /> |
+| <img src="docs/assets/hand-classic.png" alt="Classic Hand" width="220" /> | <img src="docs/assets/hand-gingerbread.png" alt="Gingerbread Hand" width="220" /> |
 
 ---
 
