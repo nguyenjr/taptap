@@ -10,7 +10,7 @@
 
 | Classic | Gingerbread |
 | :---: | :---: |
-| <img src="docs/assets/classic-combo.png" alt="Classic Hand with Combo Heat" width="220" /> | <img src="docs/assets/gingerbread-combo.png" alt="Gingerbread Hand with Impact" width="220" /> |
+| <img src="docs/assets/classic-idle.png" alt="Classic Hand" width="220" /> | <img src="docs/assets/gingerbread-idle.png" alt="Gingerbread Hand" width="220" /> |
 
 ---
 
@@ -20,7 +20,7 @@ The Impact drawn on every Tap is selectable:
 
 | Comic | Winter |
 | :---: | :---: |
-| <img src="docs/assets/classic-impact-4.png" alt="Comic Tap Effect at high combo heat" width="220" /> | <img src="docs/assets/winter-4.png" alt="Winter Tap Effect at high combo heat" width="220" /> |
+| <img src="docs/assets/effect-comic.png" alt="Comic Tap Effect" width="220" /> | <img src="docs/assets/effect-winter.png" alt="Winter Tap Effect" width="220" /> |
 
 - **Comic** (default) — tapered comic rays with staggered timing and a shockwave arc.
 - **Winter** — outlined six-arm snowflakes with chevron branches and a frost ring.
