@@ -31,6 +31,7 @@ use windows::Win32::UI::Controls::{
     GetComboBoxInfo, InitCommonControlsEx, COMBOBOXINFO, EM_SETRECT, ICC_BAR_CLASSES,
     INITCOMMONCONTROLSEX, TBM_SETPOS, TBM_SETRANGE, TBM_SETTICFREQ, TBS_AUTOTICKS, TB_THUMBTRACK,
 };
+use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, SetFocus, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
 };
@@ -275,8 +276,11 @@ pub(crate) unsafe extern "system" fn settings_wnd_proc(
             let state = &*ptr;
             let hdc = HDC(wparam.0 as *mut _);
             let child = HWND(lparam.0 as *mut _);
-            let fg = if GetDlgCtrlID(child) == ID_WARNING as i32 {
+            let ctrl_id = GetDlgCtrlID(child);
+            let fg = if ctrl_id == ID_WARNING as i32 {
                 state.palette.warning_fg
+            } else if ctrl_id == ID_HELPER as i32 {
+                state.palette.muted_fg
             } else {
                 state.palette.text_fg
             };
@@ -341,6 +345,101 @@ pub(crate) fn scaled_rect(x: i32, y: i32, width: i32, height: i32, dpi: f32) -> 
     }
 }
 
+/// Centers an outer window rectangle inside a monitor work area while clamping
+/// the origin to `>= (work.left, work.top)` so high-DPI displays never push the
+/// title bar above the top of the screen.
+pub(crate) fn center_window_in_work_area(
+    work: RECT,
+    outer_width: i32,
+    outer_height: i32,
+) -> (i32, i32) {
+    let x = (work.left + (work.right - work.left - outer_width) / 2).max(work.left);
+    let y = (work.top + (work.bottom - work.top - outer_height) / 2).max(work.top);
+    (x, y)
+}
+
+pub(crate) const SETTINGS_CLIENT_WIDTH: i32 = 640;
+pub(crate) const SETTINGS_CLIENT_HEIGHT: i32 = 720;
+#[allow(dead_code)] // Consumed by Ticket 04 card painter.
+pub(crate) const CARD_CORNER_RADIUS: i32 = 8;
+pub(crate) const CARD_ROW_HEIGHT: i32 = 42;
+const CARD_X: i32 = 24;
+const CARD_WIDTH: i32 = 592;
+const HEADER_X: i32 = 26;
+const HEADER_WIDTH: i32 = 588;
+const HEADER_HEIGHT: i32 = 20;
+
+/// Single source of truth for one Settings card section's 96-DPI design
+/// geometry, shared between control placement and card painting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CardSectionLayout {
+    pub(crate) title: &'static str,
+    pub(crate) header_x: i32,
+    pub(crate) header_y: i32,
+    pub(crate) header_width: i32,
+    pub(crate) header_height: i32,
+    pub(crate) card_x: i32,
+    pub(crate) card_y: i32,
+    pub(crate) card_width: i32,
+    pub(crate) row_height: i32,
+    pub(crate) row_count: usize,
+}
+
+impl CardSectionLayout {
+    const fn new(title: &'static str, header_y: i32, card_y: i32, row_count: usize) -> Self {
+        Self {
+            title,
+            header_x: HEADER_X,
+            header_y,
+            header_width: HEADER_WIDTH,
+            header_height: HEADER_HEIGHT,
+            card_x: CARD_X,
+            card_y,
+            card_width: CARD_WIDTH,
+            row_height: CARD_ROW_HEIGHT,
+            row_count,
+        }
+    }
+
+    pub(crate) const fn card_height(&self) -> i32 {
+        self.row_height * self.row_count as i32
+    }
+
+    #[allow(dead_code)] // Consumed by Ticket 04 card painter and layout tests.
+    pub(crate) const fn card_bottom(&self) -> i32 {
+        self.card_y + self.card_height()
+    }
+
+    pub(crate) const fn row_top(&self, row: usize) -> i32 {
+        self.card_y + self.row_height * row as i32
+    }
+
+    #[allow(dead_code)] // Consumed by Ticket 04 card painter and layout tests.
+    pub(crate) fn divider_ys(&self) -> impl Iterator<Item = i32> {
+        let card_y = self.card_y;
+        let row_height = self.row_height;
+        (1..self.row_count).map(move |row| card_y + row_height * row as i32)
+    }
+
+    #[allow(dead_code)] // Consumed by Ticket 04 card painter and layout tests.
+    pub(crate) fn scaled_card_rect(&self, dpi: f32) -> RECT {
+        scaled_rect(
+            self.card_x,
+            self.card_y,
+            self.card_width,
+            self.card_height(),
+            dpi,
+        )
+    }
+}
+
+pub(crate) const CARD_SECTIONS: [CardSectionLayout; 4] = [
+    CardSectionLayout::new("Hand", 60, 84, 2),
+    CardSectionLayout::new("Tap Effect", 180, 204, 1),
+    CardSectionLayout::new("Sound", 258, 282, 2),
+    CardSectionLayout::new("Hotkeys", 378, 402, HOTKEYS_REGISTRY.len()),
+];
+
 pub(crate) const ID_CLOSE: usize = 2001;
 pub(crate) const ID_RESTORE_DEFAULTS: usize = 2004;
 pub(crate) const ID_STYLE_COMBO: usize = 2100;
@@ -352,6 +451,372 @@ pub(crate) const ID_VOLUME_SLIDER: usize = 2402;
 pub(crate) const ID_SIZE_LABEL: usize = 2501;
 pub(crate) const ID_VOLUME_LABEL: usize = 2502;
 pub(crate) const ID_WARNING: usize = 2503;
+pub(crate) const ID_HELPER: usize = 2504;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ControlKind {
+    Static,
+    ComboBox,
+    Trackbar,
+    Edit,
+    Button,
+}
+
+impl ControlKind {
+    fn class_name(self) -> PCWSTR {
+        match self {
+            Self::Static => w!("Static"),
+            Self::ComboBox => w!("ComboBox"),
+            Self::Trackbar => w!("msctls_trackbar32"),
+            Self::Edit => w!("Edit"),
+            Self::Button => w!("Button"),
+        }
+    }
+}
+
+/// Pure 96-DPI blueprint for one Settings dialog child control.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ControlSpec {
+    pub(crate) kind: ControlKind,
+    pub(crate) text: String,
+    pub(crate) style: u32,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+    pub(crate) id: usize,
+    pub(crate) font_role: FontRole,
+}
+
+impl ControlSpec {
+    pub(crate) fn is_tab_stop(&self) -> bool {
+        self.id != 0 && self.id != ID_WARNING && self.id != ID_HELPER
+    }
+}
+
+/// Builds the ordered 96-DPI child control list for the four-section Settings
+/// layout (`Hand`, `Tap Effect`, `Sound`, `Hotkeys`, helper/warning, footer).
+pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
+    let mut specs = Vec::new();
+    let mut push = |kind: ControlKind,
+                    text: &str,
+                    style: u32,
+                    x: i32,
+                    y: i32,
+                    width: i32,
+                    height: i32,
+                    id: usize,
+                    font_role: FontRole| {
+        specs.push(ControlSpec {
+            kind,
+            text: text.to_string(),
+            style,
+            x,
+            y,
+            width,
+            height,
+            id,
+            font_role,
+        });
+    };
+
+    const LABEL_X: i32 = 40;
+    const LABEL_W: i32 = 260;
+    const LABEL_H: i32 = 22;
+    const LABEL_OFFSET_Y: i32 = 11;
+    const COMBO_X: i32 = 350;
+    const COMBO_W: i32 = 250;
+    const COMBO_H: i32 = 28;
+    const COMBO_OFFSET_Y: i32 = 7;
+    const SLIDER_X: i32 = 350;
+    const SLIDER_W: i32 = 188;
+    const SLIDER_H: i32 = 24;
+    const SLIDER_OFFSET_Y: i32 = 9;
+    const EDIT_X: i32 = 546;
+    const EDIT_W: i32 = 54;
+    const EDIT_H: i32 = 26;
+    const EDIT_OFFSET_Y: i32 = 8;
+
+    let edit_style = WS_BORDER.0 | (ES_MULTILINE | ES_CENTER | ES_AUTOHSCROLL) as u32;
+
+    push(
+        ControlKind::Static,
+        "Settings",
+        0,
+        CARD_X,
+        14,
+        CARD_WIDTH,
+        36,
+        0,
+        FontRole::Title,
+    );
+
+    // Section 1: Hand
+    let hand = CARD_SECTIONS[0];
+    push(
+        ControlKind::Static,
+        hand.title,
+        0,
+        hand.header_x,
+        hand.header_y,
+        hand.header_width,
+        hand.header_height,
+        0,
+        FontRole::Section,
+    );
+    let style_row = hand.row_top(0);
+    push(
+        ControlKind::Static,
+        "Hand Style",
+        0,
+        LABEL_X,
+        style_row + LABEL_OFFSET_Y,
+        LABEL_W,
+        LABEL_H,
+        0,
+        FontRole::Body,
+    );
+    push(
+        ControlKind::ComboBox,
+        "",
+        CBS_DROPDOWNLIST as u32,
+        COMBO_X,
+        style_row + COMBO_OFFSET_Y,
+        COMBO_W,
+        COMBO_H,
+        ID_STYLE_COMBO,
+        FontRole::Body,
+    );
+    let size_row = hand.row_top(1);
+    push(
+        ControlKind::Static,
+        "Hand Size",
+        0,
+        LABEL_X,
+        size_row + LABEL_OFFSET_Y,
+        LABEL_W,
+        LABEL_H,
+        0,
+        FontRole::Body,
+    );
+    push(
+        ControlKind::Trackbar,
+        "",
+        TBS_AUTOTICKS,
+        SLIDER_X,
+        size_row + SLIDER_OFFSET_Y,
+        SLIDER_W,
+        SLIDER_H,
+        ID_SIZE_SLIDER,
+        FontRole::Body,
+    );
+    push(
+        ControlKind::Edit,
+        "100%",
+        edit_style,
+        EDIT_X,
+        size_row + EDIT_OFFSET_Y,
+        EDIT_W,
+        EDIT_H,
+        ID_SIZE_LABEL,
+        FontRole::Body,
+    );
+
+    // Section 2: Tap Effect
+    let tap_effect = CARD_SECTIONS[1];
+    push(
+        ControlKind::Static,
+        tap_effect.title,
+        0,
+        tap_effect.header_x,
+        tap_effect.header_y,
+        tap_effect.header_width,
+        tap_effect.header_height,
+        0,
+        FontRole::Section,
+    );
+    let effect_row = tap_effect.row_top(0);
+    push(
+        ControlKind::Static,
+        "Tap Effect",
+        0,
+        LABEL_X,
+        effect_row + LABEL_OFFSET_Y,
+        LABEL_W,
+        LABEL_H,
+        0,
+        FontRole::Body,
+    );
+    push(
+        ControlKind::ComboBox,
+        "",
+        CBS_DROPDOWNLIST as u32,
+        COMBO_X,
+        effect_row + COMBO_OFFSET_Y,
+        COMBO_W,
+        COMBO_H,
+        ID_EFFECT_COMBO,
+        FontRole::Body,
+    );
+
+    // Section 3: Sound
+    let sound = CARD_SECTIONS[2];
+    push(
+        ControlKind::Static,
+        sound.title,
+        0,
+        sound.header_x,
+        sound.header_y,
+        sound.header_width,
+        sound.header_height,
+        0,
+        FontRole::Section,
+    );
+    let sound_row = sound.row_top(0);
+    push(
+        ControlKind::Static,
+        "Click Sound",
+        0,
+        LABEL_X,
+        sound_row + LABEL_OFFSET_Y,
+        LABEL_W,
+        LABEL_H,
+        0,
+        FontRole::Body,
+    );
+    push(
+        ControlKind::ComboBox,
+        "",
+        CBS_DROPDOWNLIST as u32,
+        COMBO_X,
+        sound_row + COMBO_OFFSET_Y,
+        COMBO_W,
+        COMBO_H,
+        ID_SOUND_COMBO,
+        FontRole::Body,
+    );
+    let volume_row = sound.row_top(1);
+    push(
+        ControlKind::Static,
+        "Volume",
+        0,
+        LABEL_X,
+        volume_row + LABEL_OFFSET_Y,
+        LABEL_W,
+        LABEL_H,
+        0,
+        FontRole::Body,
+    );
+    push(
+        ControlKind::Trackbar,
+        "",
+        TBS_AUTOTICKS,
+        SLIDER_X,
+        volume_row + SLIDER_OFFSET_Y,
+        SLIDER_W,
+        SLIDER_H,
+        ID_VOLUME_SLIDER,
+        FontRole::Body,
+    );
+    push(
+        ControlKind::Edit,
+        "100%",
+        edit_style,
+        EDIT_X,
+        volume_row + EDIT_OFFSET_Y,
+        EDIT_W,
+        EDIT_H,
+        ID_VOLUME_LABEL,
+        FontRole::Body,
+    );
+
+    // Section 4: Hotkeys
+    let hotkeys = CARD_SECTIONS[3];
+    push(
+        ControlKind::Static,
+        hotkeys.title,
+        0,
+        hotkeys.header_x,
+        hotkeys.header_y,
+        hotkeys.header_width,
+        hotkeys.header_height,
+        0,
+        FontRole::Section,
+    );
+    for (index, binding) in HOTKEYS_REGISTRY.iter().enumerate() {
+        let row = hotkeys.row_top(index);
+        push(
+            ControlKind::Static,
+            binding.plain_label(),
+            0,
+            LABEL_X,
+            row + LABEL_OFFSET_Y,
+            360,
+            LABEL_H,
+            0,
+            FontRole::Body,
+        );
+        push(
+            ControlKind::Button,
+            "",
+            BS_PUSHBUTTON as u32,
+            420,
+            row + 6,
+            180,
+            30,
+            ID_HOTKEY_BASE + index,
+            FontRole::Body,
+        );
+    }
+
+    // Helper, warning, and footer
+    push(
+        ControlKind::Static,
+        "Click a hotkey to change it.",
+        0,
+        HEADER_X,
+        620,
+        HEADER_WIDTH,
+        20,
+        ID_HELPER,
+        FontRole::Body,
+    );
+    push(
+        ControlKind::Static,
+        "",
+        0,
+        HEADER_X,
+        642,
+        HEADER_WIDTH,
+        20,
+        ID_WARNING,
+        FontRole::Body,
+    );
+    push(
+        ControlKind::Button,
+        "Restore defaults",
+        BS_PUSHBUTTON as u32,
+        CARD_X,
+        672,
+        136,
+        32,
+        ID_RESTORE_DEFAULTS,
+        FontRole::Body,
+    );
+    push(
+        ControlKind::Button,
+        "Close",
+        BS_DEFPUSHBUTTON as u32,
+        520,
+        672,
+        96,
+        32,
+        ID_CLOSE,
+        FontRole::Body,
+    );
+
+    specs
+}
 
 pub(crate) enum SettingsMessage {
     Ignored,
@@ -477,7 +942,6 @@ pub(crate) struct SettingsDialog {
     hotkey_items: Vec<(Hotkey, HWND)>,
     controls: Vec<SettingsControl>,
     child_hwnds: Vec<HWND>,
-    groupbox_hwnds: Vec<HWND>,
     tab_order: Vec<HWND>,
     size_slider: HWND,
     volume_slider: HWND,
@@ -514,15 +978,15 @@ impl SettingsDialog {
             let mut rect = RECT {
                 left: 0,
                 top: 0,
-                right: scale(600),
-                bottom: scale(600),
+                right: scale(SETTINGS_CLIENT_WIDTH),
+                bottom: scale(SETTINGS_CLIENT_HEIGHT),
             };
-            AdjustWindowRectEx(&mut rect, style, false, ex_style)
+            let dpi_u32 = (dpi * 96.0).round() as u32;
+            AdjustWindowRectExForDpi(&mut rect, style, false, ex_style, dpi_u32)
                 .map_err(|error| format!("Could not size Settings window: {error:?}"))?;
             let outer_width = rect.right - rect.left;
             let outer_height = rect.bottom - rect.top;
-            let x = work.left + (work.right - work.left - outer_width) / 2;
-            let y = work.top + (work.bottom - work.top - outer_height) / 2;
+            let (x, y) = center_window_in_work_area(work, outer_width, outer_height);
 
             let hwnd = CreateWindowExW(
                 ex_style,
@@ -545,25 +1009,20 @@ impl SettingsDialog {
             let creation_error = RefCell::new(None::<String>);
             let mut controls = Vec::new();
             let mut child_hwnds = Vec::new();
-            let mut groupbox_hwnds = Vec::new();
             let mut tab_order = Vec::new();
-            let mut child = |class: PCWSTR,
-                             text: &str,
-                             style: WINDOW_STYLE,
-                             x: i32,
-                             y: i32,
-                             w: i32,
-                             h: i32,
-                             id: usize| {
-                let label = wide_text(text);
-                let is_groupbox =
-                    class.as_wide() == w!("Button").as_wide() && style.0 == BS_GROUPBOX as u32;
-                let font_role = if is_groupbox {
-                    FontRole::Section
-                } else {
-                    FontRole::Body
-                };
-                let is_tab_stop = id != 0 && id != ID_WARNING;
+            let mut style_combo = HWND::default();
+            let mut sound_combo = HWND::default();
+            let mut effect_combo = HWND::default();
+            let mut size_slider = HWND::default();
+            let mut volume_slider = HWND::default();
+            let mut size_label = HWND::default();
+            let mut volume_label = HWND::default();
+            let mut warning = HWND::default();
+            let mut hotkey_items = Vec::new();
+
+            for spec in settings_control_specs() {
+                let label = wide_text(&spec.text);
+                let is_tab_stop = spec.is_tab_stop();
                 let tab_stop = if is_tab_stop {
                     WS_TABSTOP
                 } else {
@@ -571,20 +1030,20 @@ impl SettingsDialog {
                 };
                 let control = match CreateWindowExW(
                     WINDOW_EX_STYLE::default(),
-                    class,
+                    spec.kind.class_name(),
                     PCWSTR(label.as_ptr()),
-                    WS_CHILD | WS_VISIBLE | tab_stop | style,
-                    scale(x),
-                    scale(y),
-                    scale(w),
-                    scale(h),
+                    WS_CHILD | WS_VISIBLE | tab_stop | WINDOW_STYLE(spec.style),
+                    scale(spec.x),
+                    scale(spec.y),
+                    scale(spec.width),
+                    scale(spec.height),
                     hwnd,
-                    HMENU(id as *mut _),
+                    HMENU(spec.id as *mut _),
                     instance,
                     None,
                 ) {
                     Ok(control) => {
-                        let font = fonts.for_role(font_role);
+                        let font = fonts.for_role(spec.font_role);
                         SendMessageW(control, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
                         control
                     }
@@ -596,52 +1055,39 @@ impl SettingsDialog {
                 };
                 controls.push(SettingsControl {
                     hwnd: control,
-                    x,
-                    y,
-                    width: w,
-                    height: h,
-                    font_role,
+                    x: spec.x,
+                    y: spec.y,
+                    width: spec.width,
+                    height: spec.height,
+                    font_role: spec.font_role,
                 });
                 child_hwnds.push(control);
-                if is_groupbox {
-                    groupbox_hwnds.push(control);
-                }
                 if is_tab_stop {
                     tab_order.push(control);
                 }
-                control
-            };
+                match spec.id {
+                    ID_STYLE_COMBO => style_combo = control,
+                    ID_SOUND_COMBO => sound_combo = control,
+                    ID_EFFECT_COMBO => effect_combo = control,
+                    ID_SIZE_SLIDER => size_slider = control,
+                    ID_VOLUME_SLIDER => volume_slider = control,
+                    ID_SIZE_LABEL => size_label = control,
+                    ID_VOLUME_LABEL => volume_label = control,
+                    ID_WARNING => warning = control,
+                    id => {
+                        if let Some(index) = hotkey_index(id) {
+                            hotkey_items.push((HOTKEYS_REGISTRY[index].hotkey, control));
+                        }
+                    }
+                }
+            }
 
-            child(
-                w!("Button"),
-                "Hand",
-                WINDOW_STYLE(BS_GROUPBOX as u32),
-                16,
-                16,
-                568,
-                152,
-                0,
-            );
-            child(
-                w!("Static"),
-                "Hand Style",
-                WINDOW_STYLE::default(),
-                32,
-                44,
-                110,
-                20,
-                0,
-            );
-            let style_combo = child(
-                w!("ComboBox"),
-                "",
-                WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
-                152,
-                38,
-                300,
-                24,
-                ID_STYLE_COMBO,
-            );
+            if let Some(error) = creation_error.borrow_mut().take() {
+                fonts.delete();
+                let _ = DestroyWindow(hwnd);
+                return Err(error);
+            }
+
             for style in HAND_STYLES {
                 let label = wide_text(style.label);
                 SendMessageW(
@@ -651,58 +1097,6 @@ impl SettingsDialog {
                     LPARAM(label.as_ptr() as isize),
                 );
             }
-            child(
-                w!("Static"),
-                "Hand Size",
-                WINDOW_STYLE::default(),
-                32,
-                84,
-                110,
-                20,
-                0,
-            );
-            let size_slider = child(
-                w!("msctls_trackbar32"),
-                "",
-                WINDOW_STYLE(TBS_AUTOTICKS),
-                152,
-                78,
-                300,
-                24,
-                ID_SIZE_SLIDER,
-            );
-            let edit_style =
-                WS_BORDER | WINDOW_STYLE((ES_MULTILINE | ES_CENTER | ES_AUTOHSCROLL) as u32);
-            let size_label = child(
-                w!("Edit"),
-                "100%",
-                edit_style,
-                464,
-                78,
-                104,
-                24,
-                ID_SIZE_LABEL,
-            );
-            child(
-                w!("Static"),
-                "Tap Effect",
-                WINDOW_STYLE::default(),
-                32,
-                124,
-                110,
-                20,
-                0,
-            );
-            let effect_combo = child(
-                w!("ComboBox"),
-                "",
-                WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
-                152,
-                118,
-                300,
-                24,
-                ID_EFFECT_COMBO,
-            );
             for effect in TAP_EFFECTS {
                 let label = wide_text(effect.label);
                 SendMessageW(
@@ -712,37 +1106,6 @@ impl SettingsDialog {
                     LPARAM(label.as_ptr() as isize),
                 );
             }
-
-            child(
-                w!("Button"),
-                "Sound",
-                WINDOW_STYLE(BS_GROUPBOX as u32),
-                16,
-                180,
-                568,
-                112,
-                0,
-            );
-            child(
-                w!("Static"),
-                "Click Sound",
-                WINDOW_STYLE::default(),
-                32,
-                208,
-                110,
-                20,
-                0,
-            );
-            let sound_combo = child(
-                w!("ComboBox"),
-                "",
-                WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
-                152,
-                202,
-                300,
-                24,
-                ID_SOUND_COMBO,
-            );
             for sound in CLICK_SOUNDS {
                 let label = wide_text(sound.label);
                 SendMessageW(
@@ -751,107 +1114,6 @@ impl SettingsDialog {
                     WPARAM(0),
                     LPARAM(label.as_ptr() as isize),
                 );
-            }
-            child(
-                w!("Static"),
-                "Volume",
-                WINDOW_STYLE::default(),
-                32,
-                248,
-                110,
-                20,
-                0,
-            );
-            let volume_slider = child(
-                w!("msctls_trackbar32"),
-                "",
-                WINDOW_STYLE(TBS_AUTOTICKS),
-                152,
-                242,
-                300,
-                24,
-                ID_VOLUME_SLIDER,
-            );
-            let volume_label = child(
-                w!("Edit"),
-                "100%",
-                edit_style,
-                464,
-                242,
-                104,
-                24,
-                ID_VOLUME_LABEL,
-            );
-
-            child(
-                w!("Button"),
-                "Hotkeys",
-                WINDOW_STYLE(BS_GROUPBOX as u32),
-                16,
-                304,
-                568,
-                200,
-                0,
-            );
-            let mut hotkey_items = Vec::new();
-            for (index, binding) in HOTKEYS_REGISTRY.iter().enumerate() {
-                child(
-                    w!("Static"),
-                    binding.plain_label(),
-                    WINDOW_STYLE::default(),
-                    32,
-                    332 + (index as i32) * 32,
-                    180,
-                    22,
-                    0,
-                );
-                let button = child(
-                    w!("Button"),
-                    "",
-                    WINDOW_STYLE(BS_PUSHBUTTON as u32),
-                    232,
-                    330 + (index as i32) * 32,
-                    180,
-                    24,
-                    ID_HOTKEY_BASE + index,
-                );
-                hotkey_items.push((binding.hotkey, button));
-            }
-            let warning = child(
-                w!("Static"),
-                "",
-                WINDOW_STYLE::default(),
-                16,
-                516,
-                400,
-                20,
-                ID_WARNING,
-            );
-            child(
-                w!("Button"),
-                "Restore defaults",
-                WINDOW_STYLE(BS_PUSHBUTTON as u32),
-                312,
-                552,
-                128,
-                28,
-                ID_RESTORE_DEFAULTS,
-            );
-            child(
-                w!("Button"),
-                "Close",
-                WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
-                456,
-                552,
-                128,
-                28,
-                ID_CLOSE,
-            );
-
-            if let Some(error) = creation_error.borrow_mut().take() {
-                fonts.delete();
-                let _ = DestroyWindow(hwnd);
-                return Err(error);
             }
 
             let initial_mode = resolve_theme_mode();
@@ -874,7 +1136,6 @@ impl SettingsDialog {
                 hotkey_items,
                 controls,
                 child_hwnds,
-                groupbox_hwnds,
                 tab_order,
                 size_slider,
                 volume_slider,
@@ -993,19 +1254,37 @@ impl SettingsDialog {
             let mut client = RECT::default();
             let _ = GetClientRect(edit, &mut client);
             let client_height = client.bottom - client.top;
-            let top_pad = edit_vertical_padding(client_height, tm.tmAscent, tm.tmInternalLeading);
-            let mut rect = RECT {
-                left: client.left + 4,
-                top: top_pad,
-                right: client.right - 4,
-                bottom: client.bottom.max(top_pad + tm.tmHeight + 2),
+            let desired_top =
+                edit_vertical_padding(client_height, tm.tmAscent, tm.tmInternalLeading);
+            let set_rect = |top: i32| {
+                let mut rect = RECT {
+                    left: client.left + 4,
+                    top,
+                    right: client.right - 4,
+                    bottom: client.bottom.max(top + tm.tmHeight + 2),
+                };
+                SendMessageW(
+                    edit,
+                    EM_SETRECT,
+                    WPARAM(0),
+                    LPARAM(&mut rect as *mut RECT as isize),
+                );
             };
+            set_rect(desired_top);
+            // ComCtl32 v6 Edit controls with WS_BORDER automatically inset the
+            // formatting rect passed to EM_SETRECT; read back EM_GETRECT and
+            // compensate for any border inset so ink stays vertically centered.
+            let mut actual = RECT::default();
             SendMessageW(
                 edit,
-                EM_SETRECT,
+                0x00B2, // EM_GETRECT
                 WPARAM(0),
-                LPARAM(&mut rect as *mut RECT as isize),
+                LPARAM(&mut actual as *mut RECT as isize),
             );
+            let inset = actual.top - desired_top;
+            if inset > 0 {
+                set_rect((desired_top - inset).max(0));
+            }
         }
     }
 
@@ -1170,10 +1449,10 @@ impl SettingsDialog {
             }
         }
 
-        let (standard_subapp, combo_subapp, groupbox_theme, subid) = match mode {
-            ThemeMode::Dark => ("DarkMode_Explorer", "DarkMode_CFD", ("", Some("")), None),
-            ThemeMode::Light => ("Explorer", "Explorer", ("Explorer", None), None),
-            ThemeMode::HighContrast => ("", "", ("", Some("")), Some("")),
+        let (standard_subapp, combo_subapp, subid) = match mode {
+            ThemeMode::Dark => ("DarkMode_Explorer", "DarkMode_CFD", None),
+            ThemeMode::Light => ("Explorer", "Explorer", None),
+            ThemeMode::HighContrast => ("", "", Some("")),
         };
 
         for &hwnd in &self.child_hwnds {
@@ -1189,8 +1468,6 @@ impl SettingsDialog {
                     allow_dark_mode(info.hwndList, dark);
                     set_window_theme(info.hwndList, standard_subapp, subid);
                 }
-            } else if self.groupbox_hwnds.contains(&hwnd) {
-                set_window_theme(hwnd, groupbox_theme.0, groupbox_theme.1);
             } else {
                 set_window_theme(hwnd, standard_subapp, subid);
             }
@@ -1650,7 +1927,6 @@ mod tests {
             hotkey_items: vec![(Hotkey::ToggleActive, target)],
             controls: Vec::new(),
             child_hwnds: Vec::new(),
-            groupbox_hwnds: Vec::new(),
             tab_order: Vec::new(),
             size_slider: HWND::default(),
             volume_slider: HWND::default(),
@@ -1916,5 +2192,233 @@ mod tests {
         assert_eq!(edit_vertical_padding(22, 15, 5), 1);
         assert_eq!(edit_vertical_padding(24, 15, 5), 2);
         assert_eq!(edit_vertical_padding(18, 15, 5), 0);
+    }
+
+    #[test]
+    fn window_centering_centers_when_fitting_and_clamps_to_work_area_origin() {
+        // 1920x1080 @ 100% DPI (40px taskbar): window fits and centers cleanly.
+        let work_100 = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        assert_eq!(center_window_in_work_area(work_100, 656, 759), (632, 140));
+
+        // 1920x1080 @ 150% DPI (48px taskbar): outer height exceeds work height,
+        // so top must clamp to work.top rather than clipping the title bar above the screen.
+        let work_150 = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1032,
+        };
+        assert_eq!(center_window_in_work_area(work_150, 984, 1128), (468, 0));
+
+        // Offset secondary monitor smaller than outer bounds clamps both x and y to work origin.
+        let work_offset = RECT {
+            left: 1920,
+            top: 100,
+            right: 2720,
+            bottom: 700,
+        };
+        assert_eq!(
+            center_window_in_work_area(work_offset, 984, 1128),
+            (1920, 100)
+        );
+    }
+
+    #[test]
+    fn card_sections_define_four_non_overlapping_sections_within_640x720() {
+        assert_eq!(SETTINGS_CLIENT_WIDTH, 640);
+        assert_eq!(SETTINGS_CLIENT_HEIGHT, 720);
+        assert_eq!(CARD_SECTIONS.len(), 4);
+
+        let expected = [
+            ("Hand", 2usize),
+            ("Tap Effect", 1),
+            ("Sound", 2),
+            ("Hotkeys", HOTKEYS_REGISTRY.len()),
+        ];
+        for (section, (title, rows)) in CARD_SECTIONS.iter().zip(expected) {
+            assert_eq!(section.title, title);
+            assert_eq!(section.row_count, rows);
+            assert!(
+                (40..=44).contains(&section.row_height),
+                "row height {} should be in ~40-44px range",
+                section.row_height
+            );
+            assert!(section.header_y + section.header_height <= section.card_y);
+            assert!(section.card_x > 0);
+            assert!(section.card_x + section.card_width < SETTINGS_CLIENT_WIDTH);
+            assert!(section.card_bottom() < SETTINGS_CLIENT_HEIGHT);
+
+            let dividers: Vec<i32> = section.divider_ys().collect();
+            assert_eq!(dividers.len(), rows - 1);
+            for (idx, &div_y) in dividers.iter().enumerate() {
+                assert_eq!(div_y, section.row_top(idx + 1));
+                assert!(div_y > section.card_y && div_y < section.card_bottom());
+            }
+        }
+
+        for pair in CARD_SECTIONS.windows(2) {
+            assert!(
+                pair[0].card_bottom() < pair[1].header_y,
+                "section '{}' overlaps '{}'",
+                pair[0].title,
+                pair[1].title
+            );
+        }
+
+        for dpi in [1.0f32, 1.5, 2.0] {
+            let scaled_w = (SETTINGS_CLIENT_WIDTH as f32 * dpi) as i32;
+            let scaled_h = (SETTINGS_CLIENT_HEIGHT as f32 * dpi) as i32;
+            let mut prev_bottom = 0;
+            for section in &CARD_SECTIONS {
+                let rect = section.scaled_card_rect(dpi);
+                assert!(rect.left >= 0 && rect.right <= scaled_w);
+                assert!(rect.top >= prev_bottom && rect.bottom <= scaled_h);
+                prev_bottom = rect.bottom;
+            }
+        }
+    }
+
+    #[test]
+    fn dialog_layout_places_all_controls_without_overlap_or_groupboxes_across_dpis() {
+        let specs = settings_control_specs();
+
+        // No BS_GROUPBOX controls remain.
+        assert!(specs
+            .iter()
+            .all(|spec| !(spec.kind == ControlKind::Button
+                && (spec.style & 0xF) == BS_GROUPBOX as u32)));
+
+        // Title and four plain Static section headers carry the right font roles.
+        let title = specs
+            .iter()
+            .find(|spec| spec.kind == ControlKind::Static && spec.text == "Settings")
+            .expect("Settings title control");
+        assert_eq!(title.font_role, FontRole::Title);
+
+        let section_headers: Vec<&str> = specs
+            .iter()
+            .filter(|spec| spec.kind == ControlKind::Static && spec.font_role == FontRole::Section)
+            .map(|spec| spec.text.as_str())
+            .collect();
+        assert_eq!(
+            section_headers,
+            vec!["Hand", "Tap Effect", "Sound", "Hotkeys"]
+        );
+
+        // User-visible copy follows GLOSSARY.md (never says "shortcut").
+        for required in [
+            "Hand Style",
+            "Hand Size",
+            "Tap Effect",
+            "Click Sound",
+            "Volume",
+            "Click a hotkey to change it.",
+        ] {
+            assert!(
+                specs.iter().any(|spec| spec.text == required),
+                "missing expected label '{required}'"
+            );
+        }
+        assert!(
+            specs
+                .iter()
+                .all(|spec| !spec.text.to_ascii_lowercase().contains("shortcut")),
+            "GLOSSARY.md avoids 'shortcut' for Global Hotkeys"
+        );
+
+        // Footer has Restore defaults on the left and Close on the right.
+        let restore = specs
+            .iter()
+            .find(|spec| spec.id == ID_RESTORE_DEFAULTS)
+            .unwrap();
+        let close = specs.iter().find(|spec| spec.id == ID_CLOSE).unwrap();
+        assert_eq!(restore.y, close.y);
+        assert!(restore.x + restore.width < close.x);
+
+        // Every control fits inside the scaled 640x720 client area with zero overlap.
+        for dpi in [1.0f32, 1.5, 2.0] {
+            let scaled_w = (SETTINGS_CLIENT_WIDTH as f32 * dpi) as i32;
+            let scaled_h = (SETTINGS_CLIENT_HEIGHT as f32 * dpi) as i32;
+            let rects: Vec<RECT> = specs
+                .iter()
+                .map(|s| scaled_rect(s.x, s.y, s.width, s.height, dpi))
+                .collect();
+
+            for (spec, rect) in specs.iter().zip(&rects) {
+                assert!(
+                    rect.right > rect.left && rect.bottom > rect.top,
+                    "empty rect for {:?} at dpi {dpi}",
+                    spec.text
+                );
+                assert!(
+                    rect.left >= 0
+                        && rect.top >= 0
+                        && rect.right <= scaled_w
+                        && rect.bottom <= scaled_h,
+                    "control '{}' ({rect:?}) exceeds {scaled_w}x{scaled_h} at dpi {dpi}",
+                    spec.text
+                );
+            }
+
+            for i in 0..rects.len() {
+                for j in (i + 1)..rects.len() {
+                    let a = rects[i];
+                    let b = rects[j];
+                    let overlaps = a.left < b.right
+                        && b.left < a.right
+                        && a.top < b.bottom
+                        && b.top < a.bottom;
+                    assert!(
+                        !overlaps,
+                        "controls '{}' ({a:?}) and '{}' ({b:?}) overlap at dpi {dpi}",
+                        specs[i].text, specs[j].text
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dialog_layout_preserves_all_control_ids_and_fourteen_item_tab_order() {
+        let specs = settings_control_specs();
+        let tab_ids: Vec<usize> = specs
+            .iter()
+            .filter(|spec| spec.is_tab_stop())
+            .map(|spec| spec.id)
+            .collect();
+        assert_eq!(
+            tab_ids,
+            vec![
+                ID_STYLE_COMBO,
+                ID_SIZE_SLIDER,
+                ID_SIZE_LABEL,
+                ID_EFFECT_COMBO,
+                ID_SOUND_COMBO,
+                ID_VOLUME_SLIDER,
+                ID_VOLUME_LABEL,
+                ID_HOTKEY_BASE,
+                ID_HOTKEY_BASE + 1,
+                ID_HOTKEY_BASE + 2,
+                ID_HOTKEY_BASE + 3,
+                ID_HOTKEY_BASE + 4,
+                ID_RESTORE_DEFAULTS,
+                ID_CLOSE,
+            ]
+        );
+        assert!(specs
+            .iter()
+            .any(|spec| spec.id == ID_WARNING && !spec.is_tab_stop()));
+        assert!(specs
+            .iter()
+            .any(|spec| spec.id == ID_HELPER && !spec.is_tab_stop()));
+        assert_eq!(
+            settings_intent(ID_HELPER, BN_CLICKED as usize),
+            SettingsIntent::Ignore
+        );
     }
 }
