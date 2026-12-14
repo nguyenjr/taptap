@@ -11,7 +11,6 @@ pub(crate) struct TempDir {
 }
 
 impl TempDir {
-    #[cfg(test)]
     pub(crate) fn new(prefix: &str) -> Self {
         Self {
             path: std::env::temp_dir().join(format!(

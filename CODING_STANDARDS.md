@@ -6,7 +6,7 @@ Read during review. These are judgement calls; mechanical rules belong in `cargo
 
 - `src/app.rs` maps events to commands and emits effects. It holds no state of its own; event routing stays here.
 - State rules and per-session bookkeeping live in `src/overlay_state.rs`.
-- Win32 fan-out lives in `src/main.rs`.
+- Win32 fan-out lives in `src/main.rs` and its focused window modules (`settings_dialog.rs`, `status_window.rs`, `tray.rs`, `render_loop.rs`, `theme.rs`).
 - Win32/UI-thread facts (hotkey registration results, capture in progress) stay as statics in `src/main.rs`; `overlay_state.rs` holds only the user-visible Overlay State plus failure-message dedup.
 
 ## Language

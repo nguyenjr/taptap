@@ -1,9 +1,9 @@
 # Architecture
 
 - `src/main.rs` — entrypoint and startup: module wiring, the overlay window, the low-level mouse hook, `Win32Platform` (the `Platform` impl and message loop), single-instance mutex `Local\TapTap_SingleInstance_Mutex` (second launch shows an "already running" message then exits), the UI-thread statics and `fn main`. The window-area code lives in the focused modules below.
-- `src/settings_dialog.rs` — the Settings dialog: `SettingsDialog`, its native child controls, Global Hotkey capture, the `ID_*` control ids, `settings_wnd_proc` and `settings_intent` routing. `Win32Platform::handle_settings_message` in `main.rs` feeds it window messages.
-- `src/status_window.rs` — the Presentation Mode status pill (`StatusWindow`): layered click-through window, DIB + GDI text, pill shape and text composite rendered with tiny-skia and GDI `DrawTextW`, placed on the pointer's monitor at its DPI and re-placed on `WM_DPICHANGED`. `query_monitor_dpi_scale` / `monitor_dpi_scale` are the shared per-monitor DPI helpers.
-- `src/tray.rs` — the tray icon and menu: `MenuBinding`/`MenuGroup`/`menu_bindings`, `TrayControls`, `create_tray_icon`, `menu_action`, `hotkey_from_wparam`.
+- `src/settings_dialog.rs` — the Settings dialog: `SettingsDialog`, its native child controls, Global Hotkey capture, the `ID_*` control ids, `settings_wnd_proc`, `settings_intent` and `SettingsDialog::handle_message` routing.
+- `src/status_window.rs` — the Presentation Mode status pill (`StatusWindow`): layered click-through window, DIB + GDI text, pill shape and text composite rendered with tiny-skia and GDI `DrawTextW`, placed on the pointer's monitor at its DPI and re-placed on `WM_DPICHANGED`. `pointer_monitor_placement`, `monitor_dpi_scale` and `create_top_down_dib` are the shared per-monitor DPI / DIB helpers.
+- `src/tray.rs` — the tray icon and menu: `MenuBinding`/`MenuGroup`/`menu_bindings`, `TrayControls`, `create_tray_icon`, `menu_action`.
 - `src/render_loop.rs` — the render thread: `spawn_render_thread`/`run_render_thread`, frame pacing (`FrameDecision`, `frame_decision`, `blocking_timeout`, `TOPMOST_PERIOD`, `IDLE_BACKSTOP`), topmost upkeep (`assert_topmost`) and the `TAPTAP_PROFILE` frame profiler (`FrameProfiler`, `frame_summary`).
 - `src/theme.rs` — `ThemeMode`/`ThemePalette`/`palette_for_mode`/`active_palette`, `resolve_theme_mode` (system dark mode and high contrast), the uxtheme ordinal helpers (`uxtheme_proc`, `allow_dark_mode`, `set_window_theme`, `set_title_bar_theme`) and `notify_user`/`notify_caption`.
 - `src/overlay_state.rs` — Overlay State is the single authority for Active, Presentation Mode, Hand Style, Hand Size, Tap Effect, Click Sound, Volume and the hotkey map, plus per-session failure-notification bookkeeping; `snapshot()` / `apply(Command)` are its interface, with atomics hidden as implementation detail.
@@ -18,6 +18,8 @@
 - `src/cursor.rs` swaps all 13 system cursors for a blank cursor and restores them on shutdown, panic, Ctrl-C and Ctrl-close; a hidden watchdog child process (`--restore-cursors`) restores them if the app is force-killed — don't leave cursors hidden while debugging.
 - Settings: `%APPDATA%\taptap\settings.txt` (or `settings.txt` in cwd when `APPDATA` unset), `key=value` for `scale_pct`/`hand_style`/`tap_effect`/`sound`/`volume` and five `hotkey_*` entries in `<mods>:<vk>` decimal form; saved via temp file + rename. Scale clamps to 50–200, volume to 0–100.
 - `src/error_log.rs` — release builds have no console, so failures are also appended to `%APPDATA%\taptap\taptap.log` (timestamp, short message, detail) and the log is capped at `MAX_LOG_BYTES` by dropping the oldest entries. `format_entry` and `append` are the pure/testable parts; `main.rs` supplies the timestamp and the failure sites.
+- `src/fs_util.rs` — shared file-system helpers: `app_data_dir()` (`%APPDATA%\taptap`) and `atomic_write` (temp file + rename with per-stage error reporting), used by `settings.rs` and `error_log.rs`.
+- `src/test_support.rs` — `#[cfg(test)]`-only shared test helpers (`TempDir`).
 
 ## main.rs landmarks
 
@@ -25,8 +27,8 @@
 
 - `InputEvent` / `HookContext` / `HOOK_STATE` / `WakeEvent` / `mouse_hook_proc` — the low-level mouse hook, the wake event and the position atomics it publishes.
 - `ForegroundWatch` / `process_is_elevated` / `pause_input` / `Win32Platform::set_input_paused` — pausing while an elevated window is in front. `WM_APP_PAUSE_INPUT` / `WM_APP_RESUME_INPUT` are declared in `render_loop.rs`.
-- `Win32Platform` (`next_event`, `emit`, `set_input_paused`, `handle_settings_message`, `apply_theme`), `impl Platform`, `HookGuard` and `register_hotkeys` — the `Platform` implementation and message loop.
-- `HOTKEY_CAPTURE_ACTIVE` / `PRESENTATION_HOTKEY_REGISTERED` / `COMMON_CONTROLS` — the UI-thread statics (kept here per `CODING_STANDARDS.md`), plus `dpi_suggested_rect` for the `WM_DPICHANGED` the message loop handles.
+- `Win32Platform` (`next_event`, `emit`, `set_input_paused`, `apply_theme`), `impl Platform`, `HookGuard` and `register_hotkeys` — the `Platform` implementation and message loop.
+- `HOTKEY_CAPTURE_ACTIVE` / `PRESENTATION_HOTKEY_REGISTERED` / `COMMON_CONTROLS` — the UI-thread statics (kept here per `CODING_STANDARDS.md`). `WM_DPICHANGED` is forwarded from `settings_wnd_proc` and `wnd_proc` as `WM_APP + WM_DPICHANGED` so the message loop runs `relayout` / `StatusWindow::dpi_changed`; `WM_APP_POINTER_MONITOR_CHANGED` moves the visible status pill when the pointer crosses monitors.
 - `SINGLE_INSTANCE_MUTEX` and `fn main` — startup, single instance, watchdog dispatch.
 
 The other regions moved out a step at a time: `settings_dialog.rs` (Settings window), `status_window.rs` (Presentation Mode pill), `tray.rs` (tray icon and menu), `render_loop.rs` (render thread and pacing) and `theme.rs` (theme detection and notifications).

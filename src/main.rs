@@ -6,7 +6,6 @@ mod cursor;
 mod error_log;
 mod fs_util;
 mod hand_art;
-mod main_support;
 mod overlay_state;
 mod physics_render;
 mod platform;
@@ -21,32 +20,31 @@ mod test_support;
 mod theme;
 mod tray;
 
-use app::App;
+use app::{App, MESSAGE_LOOP_FAILED_MESSAGE};
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use muda::MenuEvent;
 use overlay_state::OverlayState;
 use physics_render::CANVAS_SIZE;
 use platform::{
-    Effect, Event, Hotkey, HotkeyBinding, NotifyKind, Platform, HOTKEYS_REGISTRY, HOTKEY_IDS,
+    hotkey_from_id, Effect, Event, Hotkey, NotifyKind, Platform, HOTKEYS_REGISTRY, HOTKEY_IDS,
 };
-use render_loop::{spawn_render_thread, WM_APP_PAUSE_INPUT, WM_APP_RESUME_INPUT};
+use render_loop::{
+    spawn_render_thread, RenderFailure, WM_APP_PAUSE_INPUT, WM_APP_POINTER_MONITOR_CHANGED,
+    WM_APP_RESUME_INPUT,
+};
 use settings::{format_hotkey_spec, HotkeyMap, Settings, SoundPreset};
-use settings_dialog::{
-    resize_combo_dropdown, settings_intent, settings_wnd_proc, slider_previews, CaptureKey,
-    SettingsDialog, SettingsIntent, SettingsMessage, ID_CLOSE, ID_EFFECT_COMBO,
-    ID_RESTORE_DEFAULTS, ID_SIZE_LABEL, ID_SOUND_COMBO, ID_STYLE_COMBO,
-};
+use settings_dialog::{settings_wnd_proc, SettingsDialog, SettingsMessage};
 use status_window::StatusWindow;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Once, OnceLock};
 use std::thread::JoinHandle;
-use theme::{init_preferred_app_mode, notify_user, resolve_theme_mode};
-use tray::{create_tray_icon, hotkey_from_wparam, menu_action, TrayControls};
+use theme::{init_preferred_app_mode, notify_user, resolve_theme_mode, wide_text};
+use tray::{create_tray_icon, menu_action, TrayControls};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
-    POINT, RECT, WAIT_OBJECT_0, WPARAM,
+    POINT, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -59,8 +57,7 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT, VK_ESCAPE,
-    VK_RETURN, VK_SHIFT, VK_TAB,
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -223,24 +220,6 @@ impl HookContext {
     }
 }
 
-impl HotkeyBinding {
-    fn display_label(&self, map: HotkeyMap) -> String {
-        fill_hotkey_template(self.label, map, self.hotkey)
-    }
-
-    fn plain_label(&self) -> &str {
-        self.label.trim_end_matches(" ({})")
-    }
-
-    fn display_menu_label(&self, map: HotkeyMap) -> String {
-        fill_hotkey_template(self.menu_label, map, self.hotkey)
-    }
-}
-
-fn fill_hotkey_template(template: &str, map: HotkeyMap, hotkey: Hotkey) -> String {
-    main_support::fill_hotkey_template(template, map, hotkey)
-}
-
 fn cursor_hiding_enabled() -> bool {
     !cfg!(debug_assertions) || std::env::var_os("TAPTAP_NO_HIDE_CURSOR").is_none()
 }
@@ -273,24 +252,24 @@ fn format_timestamp(
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
 }
 
-/// The suggested window rectangle a `WM_DPICHANGED` carries in `lparam`, or
-/// `None` when there is none. Only the genuine OS message has one: a
-/// re-posted copy carries `lparam == 0` and must not be dereferenced.
-fn dpi_suggested_rect(lparam: LPARAM) -> Option<RECT> {
-    if lparam.0 == 0 {
-        return None;
-    }
-    Some(unsafe { *(lparam.0 as *const RECT) })
-}
-
 /// Keep a record of a failure that the message box only summarizes.
 fn log_failure(text: &str, detail: &str) {
     let entry = error_log::format_entry(&log_timestamp(), text, Some(detail));
-    if let Err(error) = error_log::ErrorLog::default_path().append(&entry) {
+    if let Err(error) = error_log::ErrorLog::default_log().append(&entry) {
         if cfg!(debug_assertions) {
             eprintln!("TapTap: could not write the error log: {error}");
         }
     }
+}
+
+/// Log a failure with its detail, echo it in debug builds, and return the
+/// user-visible summary string.
+fn record_failure(message: &str, detail: &str) -> String {
+    log_failure(message, detail);
+    if cfg!(debug_assertions) {
+        eprintln!("TapTap: {message} ({detail})");
+    }
+    message.to_string()
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -299,6 +278,10 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_DPICHANGED {
+        let _ = PostMessageW(hwnd, WM_APP + WM_DPICHANGED, wparam, LPARAM(0));
+        return LRESULT(0);
+    }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
@@ -342,10 +325,6 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
     CallNextHookEx(None, code, wparam, lparam)
 }
 
-fn wide_text(text: &str) -> Vec<u16> {
-    main_support::wide_text(text)
-}
-
 fn register_hotkeys(map: HotkeyMap) -> Vec<String> {
     let mut failures = Vec::new();
     unsafe {
@@ -355,7 +334,7 @@ fn register_hotkeys(map: HotkeyMap) -> Vec<String> {
             let spec = map.spec(binding.hotkey);
             let mods = HOT_KEY_MODIFIERS(spec.mods.bits() | MOD_NOREPEAT.0);
             let failure = format!(
-                "Could not register the shortcut: {}.",
+                "Could not register the Global Hotkey: {}.",
                 binding.display_label(map)
             );
             match RegisterHotKey(None, id, mods, spec.vk) {
@@ -395,8 +374,8 @@ struct Win32Platform {
     state: Arc<OverlayState>,
     hook_ctx: Arc<HookContext>,
     input_rx: Receiver<InputEvent>,
-    error_rx: Receiver<String>,
-    error_tx: Sender<String>,
+    error_rx: Receiver<RenderFailure>,
+    error_tx: Sender<RenderFailure>,
     startup_failures: Vec<String>,
     started: bool,
     input_paused: bool,
@@ -418,7 +397,7 @@ impl Win32Platform {
         window_class: Option<(PCWSTR, HINSTANCE)>,
     ) -> Self {
         let (input_tx, input_rx) = unbounded();
-        let (error_tx, error_rx) = unbounded::<String>();
+        let (error_tx, error_rx) = unbounded::<RenderFailure>();
         let hook_ctx = Arc::new(HookContext::new(state.clone(), input_tx, initial_cursor));
         let _ = HOOK_STATE.set(hook_ctx.clone());
 
@@ -443,143 +422,6 @@ impl Win32Platform {
             hook: None,
             render_thread: None,
         }
-    }
-
-    fn handle_settings_message(&mut self) -> SettingsMessage {
-        let Some(dialog) = self.settings_dialog.as_mut() else {
-            return SettingsMessage::Ignored;
-        };
-        let raw = self.msg;
-        let msg = if raw.message > WM_APP && raw.message < WM_APP + 0x1000 {
-            MSG {
-                message: raw.message - WM_APP,
-                ..raw
-            }
-        } else {
-            raw
-        };
-
-        if msg.message == WM_COMMAND && msg.hwnd == dialog.hwnd {
-            let id = msg.wParam.0 & 0xFFFF;
-            let notification = (msg.wParam.0 >> 16) & 0xFFFF;
-            match settings_intent(id, notification) {
-                SettingsIntent::Close => {
-                    return SettingsMessage::Event(dialog.commit_and_close());
-                }
-                SettingsIntent::RestoreDefaults => {
-                    return SettingsMessage::Event(dialog.restore_defaults())
-                }
-                SettingsIntent::ResizeDropdown(id) => {
-                    let combo = match id {
-                        ID_STYLE_COMBO => dialog.style_combo,
-                        ID_SOUND_COMBO => dialog.sound_combo,
-                        ID_EFFECT_COMBO => dialog.effect_combo,
-                        _ => unreachable!("ResizeDropdown only targets combo boxes"),
-                    };
-                    resize_combo_dropdown(combo);
-                    return SettingsMessage::Handled;
-                }
-                SettingsIntent::ReadControls => {
-                    return SettingsMessage::Event(dialog.read_controls())
-                }
-                SettingsIntent::CommitEdit(id) => {
-                    let target = if id == ID_SIZE_LABEL {
-                        dialog.size_label
-                    } else {
-                        dialog.volume_label
-                    };
-                    return match dialog.commit_percentage_edit(target) {
-                        Some(event) => SettingsMessage::Event(event),
-                        None => SettingsMessage::Handled,
-                    };
-                }
-                SettingsIntent::StartCapture(id) => {
-                    dialog.start_capture(id);
-                    return SettingsMessage::Handled;
-                }
-                SettingsIntent::CancelCapture => {
-                    if dialog.capturing.is_some() {
-                        dialog.cancel_capture();
-                    }
-                    return SettingsMessage::Handled;
-                }
-                SettingsIntent::Ignore => {}
-            }
-        }
-
-        if msg.message == WM_HSCROLL && msg.hwnd == dialog.hwnd {
-            // Trackbars send one WM_HSCROLL per position while a thumb moves:
-            // preview while dragging, persist on release or a discrete step.
-            let event = dialog.read_controls();
-            return if slider_previews(msg.wParam.0) {
-                match event {
-                    Event::SettingsChanged(settings) => {
-                        SettingsMessage::Event(Event::SettingsPreview(settings))
-                    }
-                    other => SettingsMessage::Event(other),
-                }
-            } else {
-                SettingsMessage::Event(event)
-            };
-        }
-
-        if msg.message == WM_ACTIVATE
-            && msg.hwnd == dialog.hwnd
-            && (msg.wParam.0 & 0xFFFF) == 0
-            && dialog.capturing.is_some()
-        {
-            dialog.cancel_capture();
-            return SettingsMessage::Handled;
-        }
-
-        if msg.message == WM_CLOSE && msg.hwnd == dialog.hwnd {
-            return SettingsMessage::Event(dialog.commit_and_close());
-        }
-
-        if msg.message == WM_KEYDOWN
-            && (msg.hwnd == dialog.size_label || msg.hwnd == dialog.volume_label)
-        {
-            let vk = msg.wParam.0 as u32;
-            if vk == VK_RETURN.0 as u32 {
-                return match dialog.commit_percentage_edit(msg.hwnd) {
-                    Some(event) => SettingsMessage::Event(event),
-                    None => SettingsMessage::Handled,
-                };
-            }
-            if vk == VK_ESCAPE.0 as u32 {
-                dialog.sync_controls();
-                return SettingsMessage::Handled;
-            }
-        }
-
-        if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) && dialog.is_capture_target(msg.hwnd) {
-            let vk = msg.wParam.0 as u32;
-            if vk == VK_ESCAPE.0 as u32 || vk == VK_TAB.0 as u32 {
-                let is_tab = vk == VK_TAB.0 as u32;
-                dialog.cancel_capture();
-                return if is_tab {
-                    SettingsMessage::Ignored
-                } else {
-                    SettingsMessage::Handled
-                };
-            }
-            if dialog.track_capture_key(CaptureKey::Down(vk)) {
-                return SettingsMessage::Handled;
-            }
-            return match dialog.finish_capture(vk) {
-                Some(event) => SettingsMessage::Event(event),
-                None => SettingsMessage::Handled,
-            };
-        }
-
-        if matches!(msg.message, WM_KEYUP | WM_SYSKEYUP)
-            && dialog.is_capture_target(msg.hwnd)
-            && dialog.track_capture_key(CaptureKey::Up(msg.wParam.0 as u32))
-        {
-            return SettingsMessage::Handled;
-        }
-
-        SettingsMessage::Ignored
     }
 
     /// Pauses or resumes the Overlay while a more elevated foreground window
@@ -628,9 +470,12 @@ impl Win32Platform {
                 self.pending.push_back(Event::Menu(action));
             }
         }
-        while let Ok(error) = self.error_rx.try_recv() {
-            log_failure("The hand renderer stopped unexpectedly.", &error);
-            self.pending.push_back(Event::RenderFailed(error));
+        while let Ok(failure) = self.error_rx.try_recv() {
+            log_failure(
+                &failure.message,
+                failure.detail.as_deref().unwrap_or(&failure.message),
+            );
+            self.pending.push_back(Event::RenderFailed(failure.message));
         }
     }
 }
@@ -645,7 +490,7 @@ impl Platform for Win32Platform {
             let status = unsafe { GetMessageW(&mut self.msg, None, 0, 0) };
             if status.0 == -1 {
                 let error = unsafe { GetLastError() };
-                log_failure("The message loop failed.", &format!("{error:?}"));
+                log_failure(MESSAGE_LOOP_FAILED_MESSAGE, &format!("{error:?}"));
                 return Some(Event::MessageLoopFailed);
             }
             if status.0 == 0 {
@@ -670,21 +515,27 @@ impl Platform for Win32Platform {
                 continue;
             }
 
-            // A DPI change (WM_DPICHANGED) on one of our windows. Windows sends
-            // the new DPI in wparam and, for the Settings dialog, a suggested
-            // window rect in lparam. Handle the genuine message here, in the UI
-            // loop: the dialog re-lays out directly and the status pill
-            // re-places. Only the OS message carries the rect; a re-posted copy
-            // does not, so it is unpacked through `dpi_suggested_rect`.
-            if self.msg.message == WM_DPICHANGED {
+            if self.msg.message == WM_APP_POINTER_MONITOR_CHANGED {
+                if let Some(status) = &mut self.status {
+                    if status.is_visible() {
+                        status.dpi_changed();
+                    }
+                }
+                continue;
+            }
+
+            // A DPI change forwarded from `settings_wnd_proc` or `wnd_proc`:
+            // Windows sends `WM_DPICHANGED` directly to the window procedure
+            // rather than queuing it, so the wnd_proc stashes the rect (for
+            // Settings) and posts `WM_APP + WM_DPICHANGED` to reach this loop.
+            if self.msg.message == WM_APP + WM_DPICHANGED {
                 let hwnd = self.msg.hwnd;
-                let dpi = settings_dialog::dpi_from_wparam(self.msg.wParam);
-                let suggested = dpi_suggested_rect(self.msg.lParam);
-                if let (Some(dialog), Some(suggested)) = (self.settings_dialog.as_mut(), suggested)
-                {
-                    if hwnd == dialog.hwnd {
-                        dialog.relayout(dpi, suggested);
-                        self.apply_theme();
+                if let Some(dialog) = self.settings_dialog.as_mut() {
+                    if hwnd == dialog.hwnd() {
+                        if let Some((dpi, suggested)) = dialog.take_pending_dpi() {
+                            dialog.relayout(dpi, suggested);
+                            self.apply_theme();
+                        }
                         continue;
                     }
                 }
@@ -697,45 +548,20 @@ impl Platform for Win32Platform {
             }
 
             if self.msg.message == WM_HOTKEY && !HOTKEY_CAPTURE_ACTIVE.load(Ordering::SeqCst) {
-                if let Some(hotkey) = hotkey_from_wparam(self.msg.wParam) {
+                if let Some(hotkey) = hotkey_from_id(self.msg.wParam.0 as i32) {
                     self.collect_pending();
                     return Some(Event::Hotkey(hotkey));
                 }
             }
 
-            match self.handle_settings_message() {
-                SettingsMessage::Event(event) => {
-                    self.collect_pending();
-                    return Some(event);
-                }
-                SettingsMessage::Handled => continue,
-                SettingsMessage::Ignored => {}
-            }
-
-            if self.msg.message == WM_KEYDOWN {
-                if let Some(dialog) = &self.settings_dialog {
-                    if dialog.tab_order.contains(&self.msg.hwnd) {
-                        let vk = self.msg.wParam.0 as u32;
-                        if vk == VK_TAB.0 as u32 {
-                            let reverse = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
-                            dialog.advance_focus(reverse);
-                            continue;
-                        }
-                        if vk == 0x0D {
-                            let id = unsafe { GetDlgCtrlID(self.msg.hwnd) } as usize;
-                            if id == ID_CLOSE
-                                || id == ID_RESTORE_DEFAULTS
-                                || dialog.hotkey_control(id).is_some()
-                            {
-                                unsafe {
-                                    SendMessageW(self.msg.hwnd, BM_CLICK, WPARAM(0), LPARAM(0));
-                                }
-                            } else {
-                                dialog.close();
-                            }
-                            continue;
-                        }
+            if let Some(dialog) = self.settings_dialog.as_mut() {
+                match dialog.handle_message(self.msg) {
+                    SettingsMessage::Event(event) => {
+                        self.collect_pending();
+                        return Some(event);
                     }
+                    SettingsMessage::Handled => continue,
+                    SettingsMessage::Ignored => {}
                 }
             }
 
@@ -771,12 +597,10 @@ impl Platform for Win32Platform {
                 match SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), instance, 0) {
                     Ok(hook) => self.hook = Some(HookGuard(hook)),
                     Err(error) => {
-                        log_failure("Could not install the mouse hook.", &format!("{error:?}"));
-                        if cfg!(debug_assertions) {
-                            eprintln!("TapTap: mouse hook error: {error:?}");
-                        }
-                        self.startup_failures
-                            .push("Could not install the mouse hook.".to_string());
+                        self.startup_failures.push(record_failure(
+                            "Could not install the mouse hook.",
+                            &format!("{error:?}"),
+                        ));
                     }
                 }
             },
@@ -871,13 +695,11 @@ impl Platform for Win32Platform {
                     match SettingsDialog::new(class_name, instance, self.state.settings()) {
                         Ok(dialog) => self.settings_dialog = Some(dialog),
                         Err(error) => {
-                            log_failure("Could not open Settings.", &error);
-                            if cfg!(debug_assertions) {
-                                eprintln!("TapTap: {error}");
-                            }
-                            self.pending.push_back(Event::StartupFailed(vec![
-                                "Could not open Settings.".to_string(),
-                            ]));
+                            self.pending
+                                .push_back(Event::StartupFailed(vec![record_failure(
+                                    "Could not open Settings.",
+                                    &error,
+                                )]));
                             return;
                         }
                     }
@@ -892,24 +714,20 @@ impl Platform for Win32Platform {
             Effect::LoadSettings => match Settings::load() {
                 Ok(settings) => self.pending.push_back(Event::SettingsLoaded(settings)),
                 Err(error) => {
-                    log_failure("Could not read the settings file.", &error);
-                    if cfg!(debug_assertions) {
-                        eprintln!("TapTap: settings load error: {error}");
-                    }
-                    self.pending.push_back(Event::SettingsLoadFailed(
-                        "Could not read the settings file.".to_string(),
-                    ));
+                    self.pending
+                        .push_back(Event::SettingsLoadFailed(record_failure(
+                            "Could not read the settings file.",
+                            &error,
+                        )));
                 }
             },
             Effect::SaveSettings(settings) => {
                 if let Err(error) = settings.save() {
-                    log_failure("Could not save the settings file.", &error);
-                    if cfg!(debug_assertions) {
-                        eprintln!("TapTap: settings save error: {error}");
-                    }
-                    self.pending.push_back(Event::SettingsSaveFailed(
-                        "Could not save the settings file.".to_string(),
-                    ));
+                    self.pending
+                        .push_back(Event::SettingsSaveFailed(record_failure(
+                            "Could not save the settings file.",
+                            &error,
+                        )));
                 }
             }
         }
@@ -1000,12 +818,10 @@ fn main() {
         let status = match StatusWindow::new(class_name, instance, state.settings().hotkeys) {
             Ok(status) => Some(status),
             Err(error) => {
-                log_failure("Could not create the Presentation status window.", &error);
-                if cfg!(debug_assertions) {
-                    eprintln!("TapTap: {error}");
-                }
-                initial_failures
-                    .push("Could not create the Presentation status window.".to_string());
+                initial_failures.push(record_failure(
+                    "Could not create the Presentation status window.",
+                    &error,
+                ));
                 None
             }
         };
@@ -1057,23 +873,6 @@ mod tests {
             "2026-12-13 10:04:05"
         );
         assert_eq!(format_timestamp(1, 1, 1, 0, 0, 0), "0001-01-01 00:00:00");
-    }
-
-    #[test]
-    fn a_dpi_message_without_a_suggested_rect_is_not_dereferenced() {
-        // The genuine OS message carries a RECT pointer...
-        let suggested = RECT {
-            left: 10,
-            top: 20,
-            right: 610,
-            bottom: 640,
-        };
-        assert_eq!(
-            dpi_suggested_rect(LPARAM(&suggested as *const RECT as isize)),
-            Some(suggested)
-        );
-        // ...while a re-posted copy carries none and must be rejected, not read.
-        assert_eq!(dpi_suggested_rect(LPARAM(0)), None);
     }
 
     #[test]

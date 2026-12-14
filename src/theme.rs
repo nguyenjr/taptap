@@ -2,7 +2,6 @@
 //! uxtheme ordinal helpers and the user notification message box.
 
 use crate::platform::NotifyKind;
-use crate::wide_text;
 use std::sync::{Once, OnceLock};
 use windows::core::{s, w, PCSTR, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND};
@@ -202,6 +201,10 @@ pub(crate) fn set_title_bar_theme(hwnd: HWND, dark: bool) {
     }
 }
 
+pub(crate) fn wide_text(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 pub(crate) fn notify_caption(kind: NotifyKind) -> &'static str {
     match kind {
         NotifyKind::Failure => "TapTap - Error",
@@ -213,11 +216,8 @@ pub(crate) fn notify_user(kind: NotifyKind, text: &str) {
     if cfg!(debug_assertions) && kind == NotifyKind::Failure {
         eprintln!("TapTap: {text}");
     }
-    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    let caption: Vec<u16> = notify_caption(kind)
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let wide = wide_text(text);
+    let caption = wide_text(notify_caption(kind));
     let style = match kind {
         NotifyKind::Failure => MB_OK | MB_ICONERROR,
         NotifyKind::Info => MB_OK | MB_ICONINFORMATION,
@@ -230,6 +230,12 @@ pub(crate) fn notify_user(kind: NotifyKind, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_text_is_nul_terminated_utf16() {
+        assert_eq!(wide_text("A·"), [0x41, 0xB7, 0]);
+        assert_eq!(wide_text(""), [0]);
+    }
 
     #[test]
     fn colorref_to_rgb_reads_bgr_order() {

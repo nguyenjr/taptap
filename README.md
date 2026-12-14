@@ -100,7 +100,7 @@ Missing or invalid values fall back to the defaults (`100`, `classic`, `comic`, 
 
 ### Troubleshooting
 
-Release builds run without a console, so failures also leave a record in `%APPDATA%\taptap\taptap.log` (next to `settings.txt`; `taptap.log` in the current directory if `APPDATA` is unset). Each line has a local timestamp, the short message shown in the error box, and the details the box leaves out: file paths, OS error text, and the shortcut that could not be registered. The log is capped at 64 KB; the oldest entries are dropped first. Attach it to a bug report when something fails.
+Release builds run without a console, so failures also leave a record in `%APPDATA%\taptap\taptap.log` (next to `settings.txt`; `taptap.log` in the current directory if `APPDATA` is unset). Each line has a local timestamp, the short message shown in the error box, and the details the box leaves out: file paths, OS error text, and the Global Hotkey that could not be registered. The log is capped at 64 KB; the oldest entries are dropped first. Attach it to a bug report when something fails.
 
 ---
 

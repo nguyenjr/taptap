@@ -2,36 +2,36 @@
 //! message routing that turns them into `Event`s.
 
 use crate::hand_art::{HandStyle, HAND_STYLES};
-use crate::main_support::{conflict_warning_text, wide_text};
-use crate::platform::{Event, Hotkey, HOTKEYS_REGISTRY};
+use crate::platform::{hotkey_binding, Event, Hotkey, HOTKEYS_REGISTRY};
 use crate::settings::{
-    format_hotkey_spec, format_modifiers, modifier_flag_for_key, HotkeySpec, Modifiers, Settings,
-    SoundPreset, CLICK_SOUNDS, MODIFIER_KEYS,
+    format_hotkey_spec, format_modifiers, modifier_flag_for_key, HotkeyMap, HotkeySpec, Modifiers,
+    Settings, SoundPreset, CLICK_SOUNDS, MODIFIER_KEYS,
 };
-use crate::status_window::query_monitor_dpi_scale;
+use crate::status_window::pointer_monitor_placement;
 use crate::tap_effect::{TapEffect, TAP_EFFECTS};
 use crate::theme::{
     active_palette, allow_dark_mode, resolve_theme_mode, rgb_to_colorref, set_title_bar_theme,
-    set_window_theme, ThemeMode, ThemePalette,
+    set_window_theme, wide_text, ThemeMode, ThemePalette,
 };
 use crate::{COMMON_CONTROLS, HOTKEY_CAPTURE_ACTIVE};
 use std::cell::RefCell;
 use std::sync::atomic::Ordering;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetDC,
-    GetMonitorInfoW, GetTextMetricsW, InvalidateRect, MonitorFromWindow, RedrawWindow, ReleaseDC,
-    SelectObject, SetBkColor, SetBkMode, SetTextColor, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DEFAULT_QUALITY, FF_DONTCARE, HBRUSH, HDC, HFONT, MONITORINFO,
-    MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE,
+    GetTextMetricsW, InvalidateRect, RedrawWindow, ReleaseDC, SelectObject, SetBkColor, SetBkMode,
+    SetTextColor, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY,
+    FF_DONTCARE, HBRUSH, HDC, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE,
     RDW_INVALIDATE, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
     GetComboBoxInfo, InitCommonControlsEx, COMBOBOXINFO, EM_SETRECT, ICC_BAR_CLASSES,
     INITCOMMONCONTROLSEX, TBM_SETPOS, TBM_SETRANGE, TBM_SETTICFREQ, TBS_AUTOTICKS, TB_THUMBTRACK,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyState, SetFocus, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub(crate) fn resize_combo_dropdown(combo: HWND) {
@@ -73,6 +73,32 @@ pub(crate) fn resize_combo_dropdown(combo: HWND) {
         let _ = InvalidateRect(list, None, true);
         let _ = InvalidateRect(combo, None, true);
     }
+}
+
+fn create_settings_font(dpi: f32) -> HFONT {
+    unsafe {
+        CreateFontW(
+            (14.0 * dpi) as i32,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET.0 as u32,
+            OUT_DEFAULT_PRECIS.0 as u32,
+            CLIP_DEFAULT_PRECIS.0 as u32,
+            DEFAULT_QUALITY.0 as u32,
+            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+            w!("Segoe UI"),
+        )
+    }
+}
+
+fn conflict_warning_text(map: HotkeyMap, other: Hotkey) -> String {
+    let label = hotkey_binding(other).display_label(map);
+    format!("Already assigned to {label}. Choose another combination.")
 }
 
 fn parse_percentage(text: &str, min: i32, max: i32) -> Option<i32> {
@@ -128,6 +154,14 @@ pub(crate) unsafe extern "system" fn settings_wnd_proc(
             return LRESULT(state.bg_brush.0 as isize);
         }
     }
+    if msg == WM_DPICHANGED {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsThemeState;
+        if let (false, Some(suggested)) = (ptr.is_null(), dpi_suggested_rect(lparam)) {
+            (*ptr).pending_dpi = Some((dpi_from_wparam(wparam), suggested));
+            let _ = PostMessageW(hwnd, WM_APP + WM_DPICHANGED, WPARAM(0), LPARAM(0));
+            return LRESULT(0);
+        }
+    }
     if matches!(msg, WM_COMMAND | WM_HSCROLL | WM_CLOSE)
         || (msg == WM_ACTIVATE && (wparam.0 & 0xFFFF) == 0)
     {
@@ -135,6 +169,16 @@ pub(crate) unsafe extern "system" fn settings_wnd_proc(
         return LRESULT(0);
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+/// The suggested window rectangle a `WM_DPICHANGED` carries in `lparam`, or
+/// `None` when `lparam` is null. Copied inside `settings_wnd_proc` because the
+/// OS-owned `RECT` is only valid for the duration of the sent message.
+pub(crate) fn dpi_suggested_rect(lparam: LPARAM) -> Option<RECT> {
+    if lparam.0 == 0 {
+        return None;
+    }
+    Some(unsafe { *(lparam.0 as *const RECT) })
 }
 
 /// The DPI scale a `WM_DPICHANGED` carries: `wparam`'s low word is the new DPI
@@ -259,6 +303,7 @@ pub(crate) fn settings_intent(id: usize, notification: usize) -> SettingsIntent 
 struct SettingsThemeState {
     palette: ThemePalette,
     bg_brush: HBRUSH,
+    pending_dpi: Option<(f32, RECT)>,
 }
 
 /// One Settings child control and its 96-DPI design rectangle, kept so the
@@ -272,23 +317,23 @@ struct SettingsControl {
 }
 
 pub(crate) struct SettingsDialog {
-    pub(crate) hwnd: HWND,
+    hwnd: HWND,
     draft: Settings,
-    pub(crate) style_combo: HWND,
-    pub(crate) sound_combo: HWND,
-    pub(crate) effect_combo: HWND,
-    pub(crate) hotkey_items: Vec<(Hotkey, HWND)>,
+    style_combo: HWND,
+    sound_combo: HWND,
+    effect_combo: HWND,
+    hotkey_items: Vec<(Hotkey, HWND)>,
     controls: Vec<SettingsControl>,
     child_hwnds: Vec<HWND>,
     groupbox_hwnds: Vec<HWND>,
-    pub(crate) tab_order: Vec<HWND>,
+    tab_order: Vec<HWND>,
     size_slider: HWND,
     volume_slider: HWND,
-    pub(crate) size_label: HWND,
-    pub(crate) volume_label: HWND,
+    size_label: HWND,
+    volume_label: HWND,
     warning: HWND,
-    pub(crate) font: HFONT,
-    pub(crate) capturing: Option<Hotkey>,
+    font: HFONT,
+    capturing: Option<Hotkey>,
     capture_mods: Modifiers,
 }
 
@@ -307,17 +352,10 @@ impl SettingsDialog {
         });
 
         unsafe {
-            let monitor = MonitorFromWindow(None, MONITOR_DEFAULTTOPRIMARY);
-            let mut info = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-                return Err("Could not locate the primary display.".to_string());
-            }
-            let work = info.rcWork;
-            let dpi =
-                query_monitor_dpi_scale((work.left + work.right) / 2, (work.top + work.bottom) / 2);
+            let mut pointer = POINT::default();
+            let _ = GetCursorPos(&mut pointer);
+            let (work, dpi) = pointer_monitor_placement(pointer)
+                .ok_or_else(|| "Could not locate the pointer's display.".to_string())?;
             let scale = |value: i32| (value as f32 * dpi) as i32;
             let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
             let ex_style = WINDOW_EX_STYLE::default();
@@ -350,22 +388,7 @@ impl SettingsDialog {
             )
             .map_err(|error| format!("Could not create Settings window: {error:?}"))?;
 
-            let font = CreateFontW(
-                (14.0 * dpi) as i32,
-                0,
-                0,
-                0,
-                400,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET.0 as u32,
-                OUT_DEFAULT_PRECIS.0 as u32,
-                CLIP_DEFAULT_PRECIS.0 as u32,
-                DEFAULT_QUALITY.0 as u32,
-                (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-                w!("Segoe UI"),
-            );
+            let font = create_settings_font(dpi);
 
             let creation_error = RefCell::new(None::<String>);
             let mut controls = Vec::new();
@@ -676,6 +699,7 @@ impl SettingsDialog {
             let theme_state = Box::into_raw(Box::new(SettingsThemeState {
                 palette: initial_palette,
                 bg_brush: initial_brush,
+                pending_dpi: None,
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, theme_state as isize);
 
@@ -1039,28 +1063,185 @@ impl SettingsDialog {
         self.sync_controls();
     }
 
+    pub(crate) fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    /// Routes a UI-loop window message belonging to the Settings dialog,
+    /// returning an `Event` when user interaction changes state.
+    pub(crate) fn handle_message(&mut self, raw: MSG) -> SettingsMessage {
+        let msg = if raw.message > WM_APP && raw.message < WM_APP + 0x1000 {
+            MSG {
+                message: raw.message - WM_APP,
+                ..raw
+            }
+        } else {
+            raw
+        };
+
+        if msg.message == WM_COMMAND && msg.hwnd == self.hwnd {
+            let id = msg.wParam.0 & 0xFFFF;
+            let notification = (msg.wParam.0 >> 16) & 0xFFFF;
+            match settings_intent(id, notification) {
+                SettingsIntent::Close => {
+                    return SettingsMessage::Event(self.commit_and_close());
+                }
+                SettingsIntent::RestoreDefaults => {
+                    return SettingsMessage::Event(self.restore_defaults());
+                }
+                SettingsIntent::ResizeDropdown(id) => {
+                    let combo = match id {
+                        ID_STYLE_COMBO => self.style_combo,
+                        ID_SOUND_COMBO => self.sound_combo,
+                        ID_EFFECT_COMBO => self.effect_combo,
+                        _ => unreachable!("ResizeDropdown only targets combo boxes"),
+                    };
+                    resize_combo_dropdown(combo);
+                    return SettingsMessage::Handled;
+                }
+                SettingsIntent::ReadControls => {
+                    return SettingsMessage::Event(self.read_controls());
+                }
+                SettingsIntent::CommitEdit(id) => {
+                    let target = if id == ID_SIZE_LABEL {
+                        self.size_label
+                    } else {
+                        self.volume_label
+                    };
+                    return match self.commit_percentage_edit(target) {
+                        Some(event) => SettingsMessage::Event(event),
+                        None => SettingsMessage::Handled,
+                    };
+                }
+                SettingsIntent::StartCapture(id) => {
+                    self.start_capture(id);
+                    return SettingsMessage::Handled;
+                }
+                SettingsIntent::CancelCapture => {
+                    if self.capturing.is_some() {
+                        self.cancel_capture();
+                    }
+                    return SettingsMessage::Handled;
+                }
+                SettingsIntent::Ignore => {}
+            }
+        }
+
+        if msg.message == WM_HSCROLL && msg.hwnd == self.hwnd {
+            // Trackbars send one WM_HSCROLL per position while a thumb moves:
+            // preview while dragging, persist on release or a discrete step.
+            let event = self.read_controls();
+            return if slider_previews(msg.wParam.0) {
+                match event {
+                    Event::SettingsChanged(settings) => {
+                        SettingsMessage::Event(Event::SettingsPreview(settings))
+                    }
+                    other => SettingsMessage::Event(other),
+                }
+            } else {
+                SettingsMessage::Event(event)
+            };
+        }
+
+        if msg.message == WM_ACTIVATE
+            && msg.hwnd == self.hwnd
+            && (msg.wParam.0 & 0xFFFF) == 0
+            && self.capturing.is_some()
+        {
+            self.cancel_capture();
+            return SettingsMessage::Handled;
+        }
+
+        if msg.message == WM_CLOSE && msg.hwnd == self.hwnd {
+            return SettingsMessage::Event(self.commit_and_close());
+        }
+
+        if msg.message == WM_KEYDOWN
+            && (msg.hwnd == self.size_label || msg.hwnd == self.volume_label)
+        {
+            let vk = msg.wParam.0 as u32;
+            if vk == VK_RETURN.0 as u32 {
+                return match self.commit_percentage_edit(msg.hwnd) {
+                    Some(event) => SettingsMessage::Event(event),
+                    None => SettingsMessage::Handled,
+                };
+            }
+            if vk == VK_ESCAPE.0 as u32 {
+                self.sync_controls();
+                return SettingsMessage::Handled;
+            }
+        }
+
+        if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) && self.is_capture_target(msg.hwnd) {
+            let vk = msg.wParam.0 as u32;
+            if vk == VK_ESCAPE.0 as u32 {
+                self.cancel_capture();
+                return SettingsMessage::Handled;
+            }
+            if vk == VK_TAB.0 as u32 {
+                // Cancel capture and let the Tab handler below advance focus.
+                self.cancel_capture();
+            } else if self.track_capture_key(CaptureKey::Down(vk)) {
+                return SettingsMessage::Handled;
+            } else {
+                return match self.finish_capture(vk) {
+                    Some(event) => SettingsMessage::Event(event),
+                    None => SettingsMessage::Handled,
+                };
+            }
+        }
+
+        if matches!(msg.message, WM_KEYUP | WM_SYSKEYUP)
+            && self.is_capture_target(msg.hwnd)
+            && self.track_capture_key(CaptureKey::Up(msg.wParam.0 as u32))
+        {
+            return SettingsMessage::Handled;
+        }
+
+        if raw.message == WM_KEYDOWN && self.tab_order.contains(&raw.hwnd) {
+            let vk = raw.wParam.0 as u32;
+            if vk == VK_TAB.0 as u32 {
+                let reverse = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
+                self.advance_focus(reverse);
+                return SettingsMessage::Handled;
+            }
+            if vk == VK_RETURN.0 as u32 {
+                let id = unsafe { GetDlgCtrlID(raw.hwnd) } as usize;
+                if id == ID_CLOSE || id == ID_RESTORE_DEFAULTS || self.hotkey_control(id).is_some()
+                {
+                    unsafe {
+                        SendMessageW(raw.hwnd, BM_CLICK, WPARAM(0), LPARAM(0));
+                    }
+                } else {
+                    self.close();
+                }
+                return SettingsMessage::Handled;
+            }
+        }
+
+        SettingsMessage::Ignored
+    }
+
+    /// Takes the DPI and suggested rectangle stashed by `settings_wnd_proc` on
+    /// `WM_DPICHANGED`, if any.
+    pub(crate) fn take_pending_dpi(&self) -> Option<(f32, RECT)> {
+        unsafe {
+            let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut SettingsThemeState;
+            if ptr.is_null() {
+                None
+            } else {
+                (*ptr).pending_dpi.take()
+            }
+        }
+    }
+
     /// Re-lays out the dialog for a new monitor DPI: a fresh font applied to
     /// every control, every control re-scaled from its design rectangle, and
     /// the window resized to the suggested rectangle Windows sends with
     /// `WM_DPICHANGED`.
     pub(crate) fn relayout(&mut self, dpi: f32, suggested: RECT) {
         unsafe {
-            let font = CreateFontW(
-                (14.0 * dpi) as i32,
-                0,
-                0,
-                0,
-                400,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET.0 as u32,
-                OUT_DEFAULT_PRECIS.0 as u32,
-                CLIP_DEFAULT_PRECIS.0 as u32,
-                DEFAULT_QUALITY.0 as u32,
-                (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-                w!("Segoe UI"),
-            );
+            let font = create_settings_font(dpi);
             if !font.0.is_null() {
                 let old = std::mem::replace(&mut self.font, font);
                 for control in &self.controls {
@@ -1094,7 +1275,8 @@ impl SettingsDialog {
                 true,
             );
         }
-        self.set_theme(resolve_theme_mode());
+        self.center_edit_vertically(self.size_label);
+        self.center_edit_vertically(self.volume_label);
         self.sync_controls();
     }
 
@@ -1498,5 +1680,33 @@ mod tests {
             );
             assert!(first >= 0 && margin_diff <= 1);
         }
+    }
+
+    #[test]
+    fn a_dpi_message_without_a_suggested_rect_is_not_dereferenced() {
+        let suggested = RECT {
+            left: 10,
+            top: 20,
+            right: 610,
+            bottom: 640,
+        };
+        assert_eq!(
+            dpi_suggested_rect(LPARAM(&suggested as *const RECT as isize)),
+            Some(suggested)
+        );
+        assert_eq!(dpi_suggested_rect(LPARAM(0)), None);
+    }
+
+    #[test]
+    fn conflict_warning_uses_the_derived_hotkey_label() {
+        let map = HotkeyMap::default();
+        let text = conflict_warning_text(map, Hotkey::ToggleActive);
+        let label = hotkey_binding(Hotkey::ToggleActive).display_label(map);
+        assert_eq!(
+            text,
+            format!("Already assigned to {label}. Choose another combination.")
+        );
+        assert!(!text.contains("{}"));
+        assert!(text.contains(&format_hotkey_spec(map.spec(Hotkey::ToggleActive))));
     }
 }

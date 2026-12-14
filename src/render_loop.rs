@@ -3,19 +3,18 @@
 
 use crate::overlay_state::{OverlayStateSnapshot, SnapshotCache};
 use crate::physics_render::{PokeAnimator, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y};
-use crate::status_window::{monitor_dpi_scale, RenderResources};
+use crate::status_window::{create_top_down_dib, monitor_dpi_scale};
 use crate::{audio::AudioEngine, process_is_elevated, ForegroundWatch, HookContext, InputEvent};
 use crossbeam_channel::{Receiver, Sender};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, GetDC, MonitorFromPoint, ReleaseDC,
-    SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-    DIB_RGB_COLORS, MONITOR_DEFAULTTONEAREST,
+    CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, MonitorFromPoint, ReleaseDC, SelectObject,
+    AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, HBITMAP, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -36,6 +35,9 @@ pub(crate) const IDLE_BACKSTOP: Duration = Duration::from_secs(1);
 pub(crate) const WM_APP_PAUSE_INPUT: u32 = WM_APP + 1;
 /// Posted when the foreground window is no longer more elevated.
 pub(crate) const WM_APP_RESUME_INPUT: u32 = WM_APP + 2;
+/// Posted when the pointer moves onto a different monitor while Presentation
+/// Mode is active, so the UI thread can move the status pill to follow it.
+pub(crate) const WM_APP_POINTER_MONITOR_CHANGED: u32 = WM_APP + 3;
 
 /// How long the render thread may block before it must wake again: the time
 /// left until the next topmost re-assert while the Overlay is active (so the
@@ -195,20 +197,47 @@ fn guard_render_thread(work: impl FnOnce(), on_failure: impl FnOnce()) {
     }
 }
 
+pub(crate) const RENDER_FAILED_MESSAGE: &str = "The hand renderer stopped unexpectedly.";
+
+pub(crate) struct RenderFailure {
+    pub(crate) message: String,
+    pub(crate) detail: Option<String>,
+}
+
+struct RenderResources {
+    screen_dc: HDC,
+    mem_dc: HDC,
+    hbitmap: HBITMAP,
+    old_obj: HGDIOBJ,
+}
+
+impl Drop for RenderResources {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SelectObject(self.mem_dc, self.old_obj);
+            let _ = DeleteObject(self.hbitmap);
+            let _ = DeleteDC(self.mem_dc);
+            let _ = ReleaseDC(None, self.screen_dc);
+        }
+    }
+}
+
 pub(crate) fn spawn_render_thread(
     hwnd_raw: isize,
     rx: Receiver<InputEvent>,
-    error_tx: Sender<String>,
+    error_tx: Sender<RenderFailure>,
     ctx: Arc<HookContext>,
 ) -> JoinHandle<()> {
-    const RENDER_FAILED_MESSAGE: &str = "The hand renderer stopped unexpectedly.";
     std::thread::spawn(move || {
         let hwnd = HWND(hwnd_raw as *mut _);
         let panic_tx = error_tx.clone();
         guard_render_thread(
             || run_render_thread(hwnd, rx, error_tx, ctx),
             || {
-                let _ = panic_tx.send(RENDER_FAILED_MESSAGE.to_string());
+                let _ = panic_tx.send(RenderFailure {
+                    message: RENDER_FAILED_MESSAGE.to_string(),
+                    detail: Some("render thread panicked".to_string()),
+                });
                 unsafe {
                     let _ = PostMessageW(hwnd, WM_APP, WPARAM(0), LPARAM(0));
                 }
@@ -220,7 +249,7 @@ pub(crate) fn spawn_render_thread(
 fn run_render_thread(
     hwnd: HWND,
     rx: Receiver<InputEvent>,
-    error_tx: Sender<String>,
+    error_tx: Sender<RenderFailure>,
     ctx: Arc<HookContext>,
 ) {
     let mut animator = PokeAnimator::new();
@@ -229,30 +258,8 @@ fn run_render_thread(
     let (resources, bits_ptr) = unsafe {
         let screen_dc = GetDC(None);
         let mem_dc = CreateCompatibleDC(screen_dc);
-
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: CANVAS_SIZE as i32,
-                biHeight: -(CANVAS_SIZE as i32),
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-
-        let mut bits_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
-        match CreateDIBSection(
-            mem_dc,
-            &bmi,
-            DIB_RGB_COLORS,
-            &mut bits_ptr,
-            HANDLE::default(),
-            0,
-        ) {
-            Ok(hbitmap) => {
+        match create_top_down_dib(mem_dc, CANVAS_SIZE as i32, CANVAS_SIZE as i32) {
+            Ok((hbitmap, bits_ptr)) => {
                 let old_obj = SelectObject(mem_dc, hbitmap);
                 (
                     Ok(RenderResources {
@@ -267,7 +274,7 @@ fn run_render_thread(
             Err(error) => {
                 let _ = DeleteDC(mem_dc);
                 let _ = ReleaseDC(None, screen_dc);
-                (Err(error), bits_ptr)
+                (Err(error), std::ptr::null_mut())
             }
         }
     };
@@ -278,7 +285,10 @@ fn run_render_thread(
             if cfg!(debug_assertions) {
                 eprintln!("TapTap: render surface error: {error:?}");
             }
-            let _ = error_tx.send("Could not create the render surface.".to_string());
+            let _ = error_tx.send(RenderFailure {
+                message: "Could not create the render surface.".to_string(),
+                detail: Some(format!("{error:?}")),
+            });
             unsafe {
                 let _ = PostMessageW(hwnd, WM_APP, WPARAM(0), LPARAM(0));
             }
@@ -421,9 +431,17 @@ fn run_render_thread(
                 let monitor = MonitorFromPoint(POINT { x: mx, y: my }, MONITOR_DEFAULTTONEAREST);
                 match last_dpi {
                     Some((cached, scale)) if cached == monitor => scale,
-                    _ => {
+                    previous => {
                         let scale = monitor_dpi_scale(monitor);
                         last_dpi = Some((monitor, scale));
+                        if previous.is_some() && snapshot.presentation {
+                            let _ = PostMessageW(
+                                hwnd,
+                                WM_APP_POINTER_MONITOR_CHANGED,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
                         scale
                     }
                 }
@@ -434,10 +452,8 @@ fn run_render_thread(
                 y: my - HOTSPOT_Y,
             };
             let position_changed = last_present_position != Some((dst_pt.x, dst_pt.y));
-            let dst_slice = std::slice::from_raw_parts_mut(
-                bits_ptr as *mut u8,
-                (CANVAS_SIZE * CANVAS_SIZE * 4) as usize,
-            );
+            let dst_slice =
+                std::slice::from_raw_parts_mut(bits_ptr, (CANVAS_SIZE * CANVAS_SIZE * 4) as usize);
             let frame_start = Instant::now();
             let dirty = animator.render_bgra(dst_slice, dpi_scale, user_scale, snapshot.hand_style);
 

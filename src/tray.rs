@@ -4,21 +4,13 @@
 
 use crate::hand_art::{glove_markup, HandArtParams, HandStyle, HAND_STYLES};
 use crate::overlay_state::OverlayStateSnapshot;
-use crate::platform::{Hotkey, HotkeyBinding, MenuAction, HOTKEYS, HOTKEYS_REGISTRY, HOTKEY_IDS};
+use crate::platform::{hotkey_binding, Hotkey, MenuAction};
 use crate::settings::{HotkeyMap, SoundPreset, CLICK_SOUNDS};
 use crate::tap_effect::{TapEffect, TAP_EFFECTS};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use resvg::usvg::{Options, Tree};
 use tiny_skia::{Pixmap, Transform};
 use tray_icon::{Icon, TrayIconBuilder};
-use windows::Win32::Foundation::WPARAM;
-
-pub(crate) fn hotkey_binding(hotkey: Hotkey) -> &'static HotkeyBinding {
-    HOTKEYS_REGISTRY
-        .iter()
-        .find(|binding| binding.hotkey == hotkey)
-        .expect("every hotkey has a binding")
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuGroup {
@@ -430,13 +422,6 @@ pub(crate) fn create_tray_icon() -> TrayControls {
     }
 }
 
-pub(crate) fn hotkey_from_wparam(wparam: WPARAM) -> Option<Hotkey> {
-    HOTKEY_IDS
-        .iter()
-        .position(|&id| id == wparam.0 as i32)
-        .map(|index| HOTKEYS[index])
-}
-
 pub(crate) fn menu_action(event: &MenuEvent) -> Option<MenuAction> {
     menu_bindings()
         .iter()
@@ -457,6 +442,7 @@ mod tests {
     use std::time::Duration;
     use windows::core::w;
     use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::Foundation::WPARAM;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{

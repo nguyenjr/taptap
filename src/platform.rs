@@ -1,5 +1,7 @@
 use crate::hand_art::HandStyle;
-use crate::settings::{HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_CONTROL, MOD_SHIFT};
+use crate::settings::{
+    format_hotkey_spec, HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_CONTROL, MOD_SHIFT,
+};
 use crate::tap_effect::TapEffect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +20,22 @@ pub struct HotkeyBinding {
     pub label: &'static str,
     pub menu_label: &'static str,
     pub default: HotkeySpec,
+}
+
+impl HotkeyBinding {
+    pub(crate) fn display_label(&self, map: HotkeyMap) -> String {
+        self.label
+            .replacen("{}", &format_hotkey_spec(map.spec(self.hotkey)), 1)
+    }
+
+    pub(crate) fn plain_label(&self) -> &str {
+        self.label.trim_end_matches(" ({})")
+    }
+
+    pub(crate) fn display_menu_label(&self, map: HotkeyMap) -> String {
+        self.menu_label
+            .replacen("{}", &format_hotkey_spec(map.spec(self.hotkey)), 1)
+    }
 }
 
 /// The single declaration of each Global Hotkey. Every per-hotkey table is
@@ -94,6 +112,20 @@ macro_rules! project_hotkey_field {
 
 project_hotkey_field!(HOTKEYS: Hotkey = hotkey);
 project_hotkey_field!(HOTKEY_IDS: i32 = id);
+
+pub(crate) fn hotkey_binding(hotkey: Hotkey) -> &'static HotkeyBinding {
+    HOTKEYS_REGISTRY
+        .iter()
+        .find(|binding| binding.hotkey == hotkey)
+        .expect("every hotkey has a binding")
+}
+
+pub(crate) fn hotkey_from_id(id: i32) -> Option<Hotkey> {
+    HOTKEY_IDS
+        .iter()
+        .position(|&entry| entry == id)
+        .map(|index| HOTKEYS[index])
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {

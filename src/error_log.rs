@@ -31,14 +31,18 @@ pub(crate) struct ErrorLog {
 impl ErrorLog {
     /// The default log: `%APPDATA%\taptap\taptap.log` (or `taptap.log` in the
     /// current directory when `APPDATA` is unset), capped at [`MAX_LOG_BYTES`].
-    pub(crate) fn default_path() -> Self {
+    pub(crate) fn default_log() -> Self {
         Self::new(app_data_dir().unwrap_or_default().join("taptap.log"))
     }
 
     pub(crate) fn new(path: std::path::PathBuf) -> Self {
-        Self::with_cap(path, MAX_LOG_BYTES)
+        Self {
+            path,
+            cap: MAX_LOG_BYTES,
+        }
     }
 
+    #[cfg(test)]
     pub(crate) fn with_cap(path: std::path::PathBuf, cap: u64) -> Self {
         Self { path, cap }
     }
@@ -74,7 +78,7 @@ impl ErrorLog {
                 }
             }
         }
-        atomic_write(&self.path, &content[start..])
+        atomic_write(&self.path, &content[start..]).map_err(Into::into)
     }
 }
 
@@ -148,7 +152,7 @@ mod tests {
         assert_eq!(content, format!("{entry}\n{entry}\n"));
         assert!(content.len() as u64 <= log.cap());
 
-        // A single entry larger than the cap still leaves its newest lines.
+        // A single entry larger than the cap is dropped so the log never exceeds the cap.
         log.append("a much longer line than the cap").unwrap();
         assert_eq!(std::fs::read_to_string(log.path()).unwrap(), "");
     }

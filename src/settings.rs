@@ -473,8 +473,7 @@ impl Settings {
     }
 
     fn save_to(&self, path: &Path) -> Result<(), String> {
-        atomic_write(path, &self.serialize())
-            .map_err(|error| format!("Failed to save settings to {}: {error}", path.display()))
+        atomic_write(path, &self.serialize()).map_err(|error| error.to_string())
     }
 
     /// `%APPDATA%\taptap\settings.txt`, or `settings.txt` in the current

@@ -25,11 +25,6 @@ fn status_text(hotkeys: HotkeyMap) -> String {
     )
 }
 
-pub(crate) fn query_monitor_dpi_scale(x: i32, y: i32) -> f32 {
-    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
-    monitor_dpi_scale(monitor)
-}
-
 pub(crate) fn monitor_dpi_scale(monitor: HMONITOR) -> f32 {
     unsafe {
         let mut dpi_x = 96u32;
@@ -65,7 +60,7 @@ fn status_pill_rect(work: RECT, dpi: f32) -> RECT {
 
 /// The work area of the display containing `pointer`, nearest one if it is
 /// outside every display, with that display's DPI scale.
-fn pointer_monitor_placement(pointer: POINT) -> Option<(RECT, f32)> {
+pub(crate) fn pointer_monitor_placement(pointer: POINT) -> Option<(RECT, f32)> {
     unsafe {
         let monitor = MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO {
@@ -79,9 +74,12 @@ fn pointer_monitor_placement(pointer: POINT) -> Option<(RECT, f32)> {
     }
 }
 
-/// Creates the 32-bit DIB section for the status pill and returns it with its
-/// pixel pointer.
-fn create_status_dib(mem_dc: HDC, width: i32, height: i32) -> Result<(HBITMAP, *mut u8), String> {
+/// Creates a 32-bit top-down DIB section and returns it with its pixel pointer.
+pub(crate) fn create_top_down_dib(
+    mem_dc: HDC,
+    width: i32,
+    height: i32,
+) -> Result<(HBITMAP, *mut u8), windows::core::Error> {
     let bitmap_info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -106,7 +104,13 @@ fn create_status_dib(mem_dc: HDC, width: i32, height: i32) -> Result<(HBITMAP, *
         )
     }
     .map(|hbitmap| (hbitmap, bits as *mut u8))
-    .map_err(|error| format!("Could not allocate the status surface: {error:?}"))
+}
+
+/// Creates the 32-bit DIB section for the status pill and returns it with its
+/// pixel pointer.
+fn create_status_dib(mem_dc: HDC, width: i32, height: i32) -> Result<(HBITMAP, *mut u8), String> {
+    create_top_down_dib(mem_dc, width, height)
+        .map_err(|error| format!("Could not allocate the status surface: {error:?}"))
 }
 
 fn create_status_font(dpi: f32) -> HFONT {
@@ -127,24 +131,6 @@ fn create_status_font(dpi: f32) -> HFONT {
             (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
             w!("Segoe UI"),
         )
-    }
-}
-
-pub(crate) struct RenderResources {
-    pub(crate) screen_dc: HDC,
-    pub(crate) mem_dc: HDC,
-    pub(crate) hbitmap: HBITMAP,
-    pub(crate) old_obj: HGDIOBJ,
-}
-
-impl Drop for RenderResources {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = SelectObject(self.mem_dc, self.old_obj);
-            let _ = DeleteObject(self.hbitmap);
-            let _ = DeleteDC(self.mem_dc);
-            let _ = ReleaseDC(None, self.screen_dc);
-        }
     }
 }
 
@@ -210,6 +196,7 @@ pub(crate) struct StatusWindow {
     blend: BLENDFUNCTION,
     hotkeys: HotkeyMap,
     theme: ThemeMode,
+    visible: bool,
 }
 
 impl StatusWindow {
@@ -301,6 +288,7 @@ impl StatusWindow {
                 },
                 hotkeys,
                 theme: resolve_theme_mode(),
+                visible: false,
             })
         }
     }
@@ -317,6 +305,10 @@ impl StatusWindow {
 
     pub(crate) fn hwnd(&self) -> HWND {
         self.hwnd
+    }
+
+    pub(crate) fn is_visible(&self) -> bool {
+        self.visible
     }
 
     /// A monitor DPI change: the pill re-places and re-scales on the pointer's
@@ -375,9 +367,11 @@ impl StatusWindow {
             x: pill.left,
             y: pill.top,
         };
+        // Keep `self.size` aligned with the allocated DIB dimensions even if
+        // recreating the surface for a new DPI failed above.
         self.size = SIZE {
-            cx: width,
-            cy: height,
+            cx: self.width as i32,
+            cy: self.height as i32,
         };
     }
 
@@ -462,6 +456,7 @@ impl StatusWindow {
     }
 
     pub(crate) fn show(&mut self) {
+        self.visible = true;
         self.place_on_pointer_monitor();
         self.render();
         unsafe {
@@ -470,6 +465,7 @@ impl StatusWindow {
     }
 
     pub(crate) fn hide(&mut self) {
+        self.visible = false;
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
