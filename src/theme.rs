@@ -4,7 +4,7 @@
 use crate::platform::NotifyKind;
 use std::sync::{Once, OnceLock};
 use windows::core::{s, w, PCSTR, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{BOOL, COLORREF, ERROR_SUCCESS, HWND};
+use windows::Win32::Foundation::{BOOL, COLORREF, ERROR_SUCCESS, HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmGetColorizationColor, DwmSetWindowAttribute,
     DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -12,8 +12,9 @@ use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetSysColor, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT,
-    COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
+    EnumFontFamiliesExW, GetDC, GetSysColor, ReleaseDC, COLOR_BTNFACE, COLOR_BTNTEXT,
+    COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
+    DEFAULT_CHARSET, LOGFONTW, TEXTMETRICW,
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{
@@ -506,6 +507,54 @@ pub(crate) fn apply_window_chrome(hwnd: HWND, mode: ThemeMode) -> bool {
 
 pub(crate) fn wide_text(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub(crate) fn is_font_family_available(family: &str) -> bool {
+    unsafe extern "system" fn enum_proc(
+        _lpelfe: *const LOGFONTW,
+        _lpntme: *const TEXTMETRICW,
+        _font_type: u32,
+        lparam: LPARAM,
+    ) -> i32 {
+        let found = &mut *(lparam.0 as *mut bool);
+        *found = true;
+        0
+    }
+
+    unsafe {
+        let hdc = GetDC(None);
+        if hdc.is_invalid() {
+            return false;
+        }
+        let mut lf = LOGFONTW {
+            lfCharSet: DEFAULT_CHARSET,
+            ..Default::default()
+        };
+        for (dst, src) in lf.lfFaceName.iter_mut().zip(family.encode_utf16()) {
+            *dst = src;
+        }
+        let mut found = false;
+        EnumFontFamiliesExW(
+            hdc,
+            &lf,
+            Some(enum_proc),
+            LPARAM(&mut found as *mut bool as isize),
+            0,
+        );
+        let _ = ReleaseDC(None, hdc);
+        found
+    }
+}
+
+/// Returns `"Segoe UI Variable Text"` when installed (Windows 11), falling
+/// back to `"Segoe UI"` on Windows 10 so `CreateFontW` never substitutes `Arial`.
+pub(crate) fn ui_text_font_face() -> &'static str {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    if *AVAILABLE.get_or_init(|| is_font_family_available("Segoe UI Variable Text")) {
+        "Segoe UI Variable Text"
+    } else {
+        "Segoe UI"
+    }
 }
 
 pub(crate) fn notify_caption(kind: NotifyKind) -> &'static str {
