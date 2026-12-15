@@ -983,4 +983,72 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn user_visible_strings_follow_glossary_terminology() {
+        const AVOIDED: &[&str] = &[
+            "poke",
+            "shortcut",
+            "keybinding",
+            "glove",
+            "avatar",
+            "native cursor",
+            "os cursor",
+            "real cursor",
+            "click-blocking",
+            "pointing mode",
+            "combo meter",
+            "streak",
+            "audio preset",
+            "sound effect",
+            "cookie hand",
+            "holiday hand",
+            "chime",
+            "sleigh bell",
+            "skin",
+            "costume",
+            "zoom",
+        ];
+
+        let mut strings: Vec<(&str, String)> = Vec::new();
+        for section in settings_dialog::CARD_SECTIONS {
+            strings.push(("CARD_SECTIONS", section.title.to_string()));
+        }
+        for spec in settings_dialog::settings_control_specs() {
+            if !spec.text.is_empty() {
+                strings.push(("settings_control_specs", spec.text));
+            }
+            if let Some(tip) = settings_dialog::control_tooltip_text(spec.id) {
+                strings.push(("control_tooltip_text", tip.to_string()));
+            }
+        }
+        for label in tray::menu_labels() {
+            strings.push(("tray::menu_labels", label));
+        }
+        for style in hand_art::HAND_STYLES {
+            strings.push(("HAND_STYLES", style.label.to_string()));
+        }
+        for effect in tap_effect::TAP_EFFECTS {
+            strings.push(("TAP_EFFECTS", effect.label.to_string()));
+        }
+        for sound in settings::CLICK_SOUNDS {
+            strings.push(("CLICK_SOUNDS", sound.label.to_string()));
+        }
+
+        for (source, text) in &strings {
+            let lower = text.to_ascii_lowercase();
+            for term in AVOIDED {
+                assert!(
+                    !lower.contains(term),
+                    "{source} string '{text}' contains GLOSSARY.md avoided term '{term}'"
+                );
+            }
+            if lower.contains("hotkey") {
+                assert!(
+                    lower.contains("global hotkey"),
+                    "{source} string '{text}' mentions 'hotkey' without 'Global Hotkey'"
+                );
+            }
+        }
+    }
 }

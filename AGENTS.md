@@ -12,6 +12,7 @@ Windows-only Rust app: Win32 overlay driven by the `windows` 0.58 crate. Require
   - `cargo test settings::tests` — temp-dir files, safe.
   - `cargo test menu_quit_event_is_delivered_on_the_first_message` (`tray.rs`) — real tray/message-loop test; needs a desktop session and posts `WM_QUIT` after 300 ms, so it can hang headless.
 - Run `powershell -File scripts/check.ps1` for the full local check sequence (fmt, clippy, tests minus the desktop-only test, release build). `cargo fmt` / `cargo clippy` use tool defaults (no config files); `.github/workflows/checks.yml` runs those checks plus `cargo audit` and the desktop test in a separate 5-minute job.
+- Tooling sandbox: `cargo fmt` and `cargo clippy` run sandboxed; `cargo test`, `cargo build`, `scripts/check.ps1` (which need MSVC `link.exe`), `git` writes (`.git` lockfiles), and `gh` commands require `BypassSandbox: true` on this host.
 - Content search: use the grep tool; `rg` is not installed on this host.
 - PowerShell scripting and Win32 probes: read `docs/notes/powershell-facts.md` first (piped output, `$null` marshalling, `[ref]`, process leftovers).
 - Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds and publishes `taptap.exe` as a GitHub Release.

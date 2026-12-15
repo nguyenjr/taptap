@@ -16,7 +16,7 @@ Create a new file under `.scratch/<feature-slug>/` (creating the directory if ne
 
 ## When a skill says "fetch the relevant ticket"
 
-Read the file at the referenced path. The user will normally pass the path or the issue number directly.
+Read the file at the referenced path. The user will normally pass the path or the issue number directly. If `.scratch/<slug>/spec.md` is absent at the exact `<slug>`, scan `.scratch/*/spec.md` by title before reporting missing.
 
 ## Wayfinding operations
 

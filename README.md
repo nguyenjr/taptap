@@ -10,7 +10,7 @@
 
 | Classic | Gingerbread |
 | :---: | :---: |
-| <img src="docs/assets/classic-combo.png" alt="Classic Hand with Combo Heat" width="220" /> | <img src="docs/assets/gingerbread-combo.png" alt="Gingerbread Hand with Impact" width="220" /> |
+| <img src="docs/assets/hand-classic.png" alt="Classic Hand" width="220" /> | <img src="docs/assets/hand-gingerbread.png" alt="Gingerbread Hand" width="220" /> |
 
 ---
 
@@ -20,7 +20,7 @@ The Impact drawn on every Tap is selectable:
 
 | Comic | Winter |
 | :---: | :---: |
-| <img src="docs/assets/classic-impact-4.png" alt="Comic Tap Effect at high combo heat" width="220" /> | <img src="docs/assets/winter-4.png" alt="Winter Tap Effect at high combo heat" width="220" /> |
+| <img src="docs/assets/effect-comic.png" alt="Comic Tap Effect" width="220" /> | <img src="docs/assets/effect-winter.png" alt="Winter Tap Effect" width="220" /> |
 
 - **Comic** (default) — tapered comic rays with staggered timing and a shockwave arc.
 - **Winter** — outlined six-arm snowflakes with chevron branches and a frost ring.
@@ -42,7 +42,7 @@ Both effects scatter in every direction, and Combo Heat grows their count, size,
 - **Single-instance enforcement** — a global OS mutex guarantees only one instance runs.
 - **Per-monitor DPI scaling** — keeps the hand correctly sized on mixed-DPI displays.
 - **Persisted settings** — hand size, tap effect, click sound, and volume survive restarts.
-- **Settings window** — configure Hand Style, Hand Size, Tap Effect, Click Sound, Volume and global hotkeys with live previews.
+- **Settings window** — Windows 11-inspired four-card layout (**Hand**, **Tap Effect**, **Sound**, **Global Hotkeys**) with Light, Dark, and High Contrast Windows Themes, live system accent color, Windows 11 Mica backdrop (solid fallback on Windows 10), hover tooltips, and live previews.
 
 ---
 
@@ -50,7 +50,7 @@ Both effects scatter in every direction, and Combo Heat grows their count, size,
 
 These are the default bindings; each can be changed in the Settings window.
 
-| Shortcut | Action |
+| Global Hotkey | Action |
 | --- | --- |
 | `Ctrl + Shift + P` | Toggle the overlay Active / Inactive (restores the system cursor) |
 | `Ctrl + Shift + M` | Toggle Presentation Mode (blocks left and right clicks while keeping animation and sound) |
