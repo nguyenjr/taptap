@@ -3,7 +3,9 @@
 
 use crate::platform::Hotkey;
 use crate::settings::{format_hotkey_spec, HotkeyMap};
-use crate::theme::{active_palette, allow_dark_mode, resolve_theme_mode, ThemeMode};
+use crate::theme::{
+    active_palette, allow_dark_mode, resolve_theme_mode, ui_text_font_face, wide_text, ThemeMode,
+};
 use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HANDLE, HINSTANCE, HWND, POINT, RECT, SIZE};
@@ -12,18 +14,16 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
     AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
     CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY, DIB_RGB_COLORS,
-    DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, HBITMAP, HDC, HFONT, HGDIOBJ,
-    HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, TRANSPARENT,
+    DT_CALCRECT, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_SEMIBOLD,
+    HBITMAP, HDC, HFONT, HGDIOBJ, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-fn status_text(hotkeys: HotkeyMap) -> String {
-    format!(
-        "Presentation Mode — clicks suppressed · {} to exit",
-        format_hotkey_spec(hotkeys.spec(Hotkey::TogglePresentation))
-    )
-}
+const LEAD_TEXT: &str = "Presentation Mode";
+const MID_TEXT: &str = " · ";
+const TRAIL_TEXT: &str = " to exit";
 
 pub(crate) fn monitor_dpi_scale(monitor: HMONITOR) -> f32 {
     unsafe {
@@ -37,15 +37,101 @@ pub(crate) fn monitor_dpi_scale(monitor: HMONITOR) -> f32 {
     }
 }
 
-/// Design size of the Presentation Mode status pill, in 96-DPI units.
-const STATUS_PILL_WIDTH: f32 = 640.0;
-const STATUS_PILL_HEIGHT: f32 = 46.0;
+/// Design height and screen-edge margin of the Presentation Mode status pill,
+/// in 96-DPI units. Width is sized dynamically to fit the text and hotkey.
+const STATUS_PILL_HEIGHT: f32 = 42.0;
 const STATUS_PILL_MARGIN: f32 = 18.0;
+const STATUS_PILL_PAD_X: f32 = 14.0;
+const STATUS_DOT_DIAMETER: f32 = 8.0;
+const STATUS_DOT_GAP: f32 = 8.0;
+const STATUS_KEYCAP_PAD_X: f32 = 8.0;
+const STATUS_KEYCAP_HEIGHT: f32 = 26.0;
+const STATUS_KEYCAP_RADIUS: f32 = 5.0;
+/// Overall capsule opacity (0-255) in Light/Dark modes (~40%) so it stays unobtrusive.
+const STATUS_PILL_OPACITY: u8 = 102;
+
+struct PillLayout {
+    width: i32,
+    dot_d: f32,
+    dot_cx: f32,
+    dot_cy: f32,
+    lead_x: f32,
+    lead_w: f32,
+    mid_x: f32,
+    mid_w: f32,
+    keycap_x: f32,
+    keycap_y: f32,
+    keycap_w: f32,
+    keycap_h: f32,
+    keycap_radius: f32,
+    key_text_x: f32,
+    key_text_w: f32,
+    trail_x: f32,
+    trail_w: f32,
+}
+
+unsafe fn measure_text_width(hdc: HDC, text: &str) -> f32 {
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let mut rc = RECT::default();
+    DrawTextW(
+        hdc,
+        &mut wide,
+        &mut rc,
+        DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+    );
+    (rc.right - rc.left) as f32
+}
+
+unsafe fn measure_pill_layout(hdc: HDC, dpi: f32, height: usize, hotkey_label: &str) -> PillLayout {
+    let lead_w = measure_text_width(hdc, LEAD_TEXT);
+    let mid_w = measure_text_width(hdc, MID_TEXT);
+    let key_text_w = measure_text_width(hdc, hotkey_label);
+    let trail_w = measure_text_width(hdc, TRAIL_TEXT);
+
+    let pad_x = STATUS_PILL_PAD_X * dpi;
+    let dot_d = STATUS_DOT_DIAMETER * dpi;
+    let dot_gap = STATUS_DOT_GAP * dpi;
+    let keycap_pad_x = STATUS_KEYCAP_PAD_X * dpi;
+    let keycap_w = key_text_w + keycap_pad_x * 2.0;
+    let keycap_h = STATUS_KEYCAP_HEIGHT * dpi;
+    let keycap_radius = STATUS_KEYCAP_RADIUS * dpi;
+
+    let content_w = dot_d + dot_gap + lead_w + mid_w + keycap_w + trail_w;
+    let width = (content_w + pad_x * 2.0).ceil() as i32;
+    let start_x = ((width as f32 - content_w) * 0.5).max(pad_x);
+    let dot_cx = start_x + dot_d * 0.5;
+    let dot_cy = (height as f32) * 0.5;
+    let lead_x = start_x + dot_d + dot_gap;
+    let mid_x = lead_x + lead_w;
+    let keycap_x = mid_x + mid_w;
+    let keycap_y = ((height as f32) - keycap_h) * 0.5;
+    let key_text_x = keycap_x + keycap_pad_x;
+    let trail_x = keycap_x + keycap_w;
+
+    PillLayout {
+        width,
+        dot_d,
+        dot_cx,
+        dot_cy,
+        lead_x,
+        lead_w,
+        mid_x,
+        mid_w,
+        keycap_x,
+        keycap_y,
+        keycap_w,
+        keycap_h,
+        keycap_radius,
+        key_text_x,
+        key_text_w,
+        trail_x,
+        trail_w,
+    }
+}
 
 /// The pill rectangle (top-left position and far edges) for a monitor's work
 /// area at a DPI scale: bottom-right corner, scaled and clear of the taskbar.
-fn status_pill_rect(work: RECT, dpi: f32) -> RECT {
-    let width = (STATUS_PILL_WIDTH * dpi) as i32;
+fn status_pill_rect(work: RECT, width: i32, dpi: f32) -> RECT {
     let height = (STATUS_PILL_HEIGHT * dpi) as i32;
     let margin = (STATUS_PILL_MARGIN * dpi) as i32;
     let left = work.right - width - margin;
@@ -114,13 +200,14 @@ fn create_status_dib(mem_dc: HDC, width: i32, height: i32) -> Result<(HBITMAP, *
 }
 
 fn create_status_font(dpi: f32) -> HFONT {
+    let face = wide_text(ui_text_font_face());
     unsafe {
         CreateFontW(
-            (16.0 * dpi) as i32,
+            -(14.0 * dpi).round() as i32,
             0,
             0,
             0,
-            FW_BOLD.0 as i32,
+            FW_SEMIBOLD.0 as i32,
             0,
             0,
             0,
@@ -129,7 +216,7 @@ fn create_status_font(dpi: f32) -> HFONT {
             CLIP_DEFAULT_PRECIS.0 as u32,
             DEFAULT_QUALITY.0 as u32,
             (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-            w!("Segoe UI"),
+            PCWSTR(face.as_ptr()),
         )
     }
 }
@@ -155,28 +242,39 @@ fn composite_status_text(panel: &mut [u8], coverage: &[u8], text_rgb: (u8, u8, u
     }
 }
 
+fn rounded_rect_path_at(
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    radius: f32,
+    inset: f32,
+) -> Option<Path> {
+    let l = left + inset;
+    let t = top + inset;
+    let r = (left + width - inset).max(l);
+    let b = (top + height - inset).max(t);
+    let rad = (radius - inset).max(0.0);
+    let mut builder = PathBuilder::new();
+    builder.move_to(l + rad, t);
+    builder.line_to(r - rad, t);
+    builder.quad_to(r, t, r, t + rad);
+    builder.line_to(r, b - rad);
+    builder.quad_to(r, b, r - rad, b);
+    builder.line_to(l + rad, b);
+    builder.quad_to(l, b, l, b - rad);
+    builder.line_to(l, t + rad);
+    builder.quad_to(l, t, l + rad, t);
+    builder.close();
+    builder.finish()
+}
+
 fn rounded_rect_path(width: f32, height: f32, radius: f32) -> Option<Path> {
-    rounded_rect_path_inset(width, height, radius, 0.0)
+    rounded_rect_path_at(0.0, 0.0, width, height, radius, 0.0)
 }
 
 fn rounded_rect_path_inset(width: f32, height: f32, radius: f32, inset: f32) -> Option<Path> {
-    let left = inset;
-    let top = inset;
-    let right = (width - inset).max(left);
-    let bottom = (height - inset).max(top);
-    let r = (radius - inset).max(0.0);
-    let mut builder = PathBuilder::new();
-    builder.move_to(left + r, top);
-    builder.line_to(right - r, top);
-    builder.quad_to(right, top, right, top + r);
-    builder.line_to(right, bottom - r);
-    builder.quad_to(right, bottom, right - r, bottom);
-    builder.line_to(left + r, bottom);
-    builder.quad_to(left, bottom, left, bottom - r);
-    builder.line_to(left, top + r);
-    builder.quad_to(left, top, left + r, top);
-    builder.close();
-    builder.finish()
+    rounded_rect_path_at(0.0, 0.0, width, height, radius, inset)
 }
 
 pub(crate) struct StatusWindow {
@@ -210,17 +308,7 @@ impl StatusWindow {
             let _ = GetCursorPos(&mut pointer);
             let (work, dpi) = pointer_monitor_placement(pointer)
                 .ok_or_else(|| "Could not locate the pointer's display.".to_string())?;
-            let pill = status_pill_rect(work, dpi);
-            let width = pill.right - pill.left;
-            let height = pill.bottom - pill.top;
-            let dst_pt = POINT {
-                x: pill.left,
-                y: pill.top,
-            };
-            let size = SIZE {
-                cx: width,
-                cy: height,
-            };
+            let height = (STATUS_PILL_HEIGHT * dpi) as i32;
 
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED
@@ -231,9 +319,9 @@ impl StatusWindow {
                 class_name,
                 w!("TapTapStatus"),
                 WS_POPUP,
-                dst_pt.x,
-                dst_pt.y,
-                width,
+                work.right,
+                work.bottom,
+                1,
                 height,
                 None,
                 None,
@@ -244,9 +332,33 @@ impl StatusWindow {
 
             let screen_dc = GetDC(None);
             let mem_dc = CreateCompatibleDC(screen_dc);
+            let font = create_status_font(dpi);
+            if font.0.is_null() {
+                let _ = DeleteDC(mem_dc);
+                let _ = ReleaseDC(None, screen_dc);
+                let _ = DestroyWindow(hwnd);
+                return Err("Could not create the status font.".to_string());
+            }
+            let old_font = SelectObject(mem_dc, font);
+
+            let hotkey_label = format_hotkey_spec(hotkeys.spec(Hotkey::TogglePresentation));
+            let layout = measure_pill_layout(mem_dc, dpi, height as usize, &hotkey_label);
+            let width = layout.width;
+            let pill = status_pill_rect(work, width, dpi);
+            let dst_pt = POINT {
+                x: pill.left,
+                y: pill.top,
+            };
+            let size = SIZE {
+                cx: width,
+                cy: height,
+            };
+
             let (hbitmap, bits_ptr) = match create_status_dib(mem_dc, width, height) {
                 Ok(surface) => surface,
                 Err(error) => {
+                    let _ = SelectObject(mem_dc, old_font);
+                    let _ = DeleteObject(font);
                     let _ = DeleteDC(mem_dc);
                     let _ = ReleaseDC(None, screen_dc);
                     let _ = DestroyWindow(hwnd);
@@ -254,17 +366,6 @@ impl StatusWindow {
                 }
             };
             let old_bitmap = SelectObject(mem_dc, hbitmap);
-
-            let font = create_status_font(dpi);
-            if font.0.is_null() {
-                let _ = SelectObject(mem_dc, old_bitmap);
-                let _ = DeleteObject(hbitmap);
-                let _ = DeleteDC(mem_dc);
-                let _ = ReleaseDC(None, screen_dc);
-                let _ = DestroyWindow(hwnd);
-                return Err("Could not create the status font.".to_string());
-            }
-            let old_font = SelectObject(mem_dc, font);
 
             Ok(Self {
                 hwnd,
@@ -295,6 +396,10 @@ impl StatusWindow {
 
     pub(crate) fn set_hotkeys(&mut self, hotkeys: HotkeyMap) {
         self.hotkeys = hotkeys;
+        if self.visible {
+            self.place_on_pointer_monitor();
+            self.render();
+        }
     }
 
     pub(crate) fn set_theme(&mut self, theme: ThemeMode) {
@@ -330,39 +435,35 @@ impl StatusWindow {
         let Some((work, dpi)) = pointer_monitor_placement(pointer) else {
             return;
         };
-        let pill = status_pill_rect(work, dpi);
-        let width = pill.right - pill.left;
-        let height = pill.bottom - pill.top;
+        let height = (STATUS_PILL_HEIGHT * dpi) as i32;
+        let hotkey_label = format_hotkey_spec(self.hotkeys.spec(Hotkey::TogglePresentation));
 
-        if dpi != self.dpi {
-            unsafe {
+        unsafe {
+            if dpi != self.dpi {
                 let font = create_status_font(dpi);
-                match create_status_dib(self.mem_dc, width, height) {
-                    Ok((hbitmap, bits_ptr)) if !font.0.is_null() => {
-                        let _ = SelectObject(self.mem_dc, self.old_font);
-                        let _ = DeleteObject(self.font);
-                        self.font = font;
-                        let _ = SelectObject(self.mem_dc, font);
-                        let _ = SelectObject(self.mem_dc, self.old_bitmap);
-                        let _ = DeleteObject(self.hbitmap);
-                        self.hbitmap = hbitmap;
-                        self.bits_ptr = bits_ptr;
-                        let _ = SelectObject(self.mem_dc, hbitmap);
-                        self.width = width as usize;
-                        self.height = height as usize;
-                        self.dpi = dpi;
-                    }
-                    Ok((hbitmap, _)) => {
-                        let _ = DeleteObject(hbitmap);
-                        let _ = DeleteObject(font);
-                    }
-                    Err(_) => {
-                        let _ = DeleteObject(font);
-                    }
+                if !font.0.is_null() {
+                    let _ = SelectObject(self.mem_dc, font);
+                    let _ = DeleteObject(self.font);
+                    self.font = font;
+                }
+            }
+            let layout = measure_pill_layout(self.mem_dc, dpi, height as usize, &hotkey_label);
+            let width = layout.width;
+            if dpi != self.dpi || width != self.width as i32 {
+                if let Ok((hbitmap, bits_ptr)) = create_status_dib(self.mem_dc, width, height) {
+                    let _ = SelectObject(self.mem_dc, self.old_bitmap);
+                    let _ = DeleteObject(self.hbitmap);
+                    self.hbitmap = hbitmap;
+                    self.bits_ptr = bits_ptr;
+                    let _ = SelectObject(self.mem_dc, hbitmap);
+                    self.width = width as usize;
+                    self.height = height as usize;
+                    self.dpi = dpi;
                 }
             }
         }
 
+        let pill = status_pill_rect(work, self.width as i32, dpi);
         self.dst_pt = POINT {
             x: pill.left,
             y: pill.top,
@@ -379,25 +480,26 @@ impl StatusWindow {
         let palette = active_palette(self.theme);
         let pixel_count = self.width * self.height;
         let byte_count = pixel_count * 4;
+        let hotkey_label = format_hotkey_spec(self.hotkeys.spec(Hotkey::TogglePresentation));
+
         unsafe {
-            std::ptr::write_bytes(self.bits_ptr, 0, byte_count);
-            let mut text: Vec<u16> = status_text(self.hotkeys).encode_utf16().collect();
-            let padding = (self.height / 5) as i32;
-            let mut text_rect = RECT {
-                left: padding,
-                top: 0,
-                right: self.width as i32 - padding,
-                bottom: self.height as i32,
-            };
-            SetTextColor(self.mem_dc, COLORREF(0x00FF_FFFF));
-            SetBkMode(self.mem_dc, TRANSPARENT);
-            DrawTextW(
-                self.mem_dc,
-                &mut text,
-                &mut text_rect,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-            );
-            let mask = std::slice::from_raw_parts(self.bits_ptr, byte_count).to_vec();
+            let layout = measure_pill_layout(self.mem_dc, self.dpi, self.height, &hotkey_label);
+            let dot_d = layout.dot_d;
+            let dot_cx = layout.dot_cx;
+            let dot_cy = layout.dot_cy;
+            let lead_x = layout.lead_x;
+            let lead_w = layout.lead_w;
+            let mid_x = layout.mid_x;
+            let mid_w = layout.mid_w;
+            let keycap_x = layout.keycap_x;
+            let keycap_y = layout.keycap_y;
+            let keycap_w = layout.keycap_w;
+            let keycap_h = layout.keycap_h;
+            let keycap_radius = layout.keycap_radius;
+            let key_text_x = layout.key_text_x;
+            let key_text_w = layout.key_text_w;
+            let trail_x = layout.trail_x;
+            let trail_w = layout.trail_w;
 
             let mut pixmap = Pixmap::new(self.width as u32, self.height as u32)
                 .expect("Failed to allocate status pixmap");
@@ -424,13 +526,92 @@ impl StatusWindow {
                 pixmap.stroke_path(&border_path, &paint, &stroke, Transform::default(), None);
             }
 
-            let coverage: Vec<u8> = mask
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|pixel| pixel[2])
-                .collect();
-            composite_status_text(pixmap.data_mut(), &coverage, palette.pill_text);
+            if let Some(dot_path) = PathBuilder::from_circle(dot_cx, dot_cy, dot_d * 0.5) {
+                let mut paint = Paint::default();
+                let (r, g, b) = palette.accent;
+                paint.set_color_rgba8(r, g, b, 255);
+                paint.anti_alias = true;
+                pixmap.fill_path(
+                    &dot_path,
+                    &paint,
+                    FillRule::Winding,
+                    Transform::default(),
+                    None,
+                );
+            }
+
+            if let Some(keycap_path) =
+                rounded_rect_path_at(keycap_x, keycap_y, keycap_w, keycap_h, keycap_radius, 0.0)
+            {
+                let mut paint = Paint::default();
+                let (r, g, b) = palette.keycap_bg;
+                paint.set_color_rgba8(r, g, b, 255);
+                paint.anti_alias = true;
+                pixmap.fill_path(
+                    &keycap_path,
+                    &paint,
+                    FillRule::Winding,
+                    Transform::default(),
+                    None,
+                );
+            }
+            if let Some(keycap_border) =
+                rounded_rect_path_at(keycap_x, keycap_y, keycap_w, keycap_h, keycap_radius, 0.5)
+            {
+                let mut paint = Paint::default();
+                let (r, g, b) = palette.keycap_border;
+                paint.set_color_rgba8(r, g, b, 255);
+                paint.anti_alias = true;
+                let stroke = Stroke {
+                    width: 1.0,
+                    ..Default::default()
+                };
+                pixmap.stroke_path(&keycap_border, &paint, &stroke, Transform::default(), None);
+            }
+
+            SetTextColor(self.mem_dc, COLORREF(0x00FF_FFFF));
+            SetBkMode(self.mem_dc, TRANSPARENT);
+            let h = self.height as i32;
+            let draw_segment = |text: &str, left: f32, w: f32| {
+                let mut wide: Vec<u16> = text.encode_utf16().collect();
+                let mut rc = RECT {
+                    left: left.round() as i32,
+                    top: 0,
+                    right: (left + w).ceil() as i32 + 2,
+                    bottom: h,
+                };
+                DrawTextW(
+                    self.mem_dc,
+                    &mut wide,
+                    &mut rc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+            };
+            let flush_mask = |pixmap: &mut Pixmap, color: (u8, u8, u8)| {
+                let mask = std::slice::from_raw_parts(self.bits_ptr, byte_count);
+                let coverage: Vec<u8> = mask
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|pixel| pixel[2])
+                    .collect();
+                composite_status_text(pixmap.data_mut(), &coverage, color);
+            };
+
+            std::ptr::write_bytes(self.bits_ptr, 0, byte_count);
+            draw_segment(LEAD_TEXT, lead_x, lead_w);
+            draw_segment(&hotkey_label, key_text_x, key_text_w);
+            flush_mask(&mut pixmap, palette.pill_text);
+
+            let secondary_fg = if self.theme == ThemeMode::HighContrast {
+                palette.pill_text
+            } else {
+                palette.muted_fg
+            };
+            std::ptr::write_bytes(self.bits_ptr, 0, byte_count);
+            draw_segment(MID_TEXT, mid_x, mid_w);
+            draw_segment(TRAIL_TEXT, trail_x, trail_w);
+            flush_mask(&mut pixmap, secondary_fg);
 
             std::ptr::copy_nonoverlapping(pixmap.data().as_ptr(), self.bits_ptr, byte_count);
             for pixel in std::slice::from_raw_parts_mut(self.bits_ptr, byte_count)
@@ -440,6 +621,11 @@ impl StatusWindow {
                 pixel.swap(0, 2);
             }
 
+            self.blend.SourceConstantAlpha = if self.theme == ThemeMode::HighContrast {
+                255
+            } else {
+                STATUS_PILL_OPACITY
+            };
             let source_point = POINT { x: 0, y: 0 };
             let _ = UpdateLayeredWindow(
                 self.hwnd,
@@ -490,20 +676,23 @@ impl Drop for StatusWindow {
 mod tests {
     use super::*;
 
+    fn status_text(hotkeys: HotkeyMap) -> String {
+        format!(
+            "{LEAD_TEXT}{MID_TEXT}{}{TRAIL_TEXT}",
+            format_hotkey_spec(hotkeys.spec(Hotkey::TogglePresentation))
+        )
+    }
+
     #[test]
     fn status_text_names_the_state_and_exit_hotkey() {
         let map = HotkeyMap::default();
         let text = status_text(map);
         assert!(text.contains("Presentation Mode"));
         assert!(!text.contains("Presentation Mode On"));
-        assert!(text.contains("clicks suppressed"));
         assert!(text.contains(&format_hotkey_spec(map.spec(Hotkey::TogglePresentation))));
-        // The exact user-visible line: an em dash and a middle dot, not
-        // mojibake from a mis-decoded source file.
-        assert!(
-            text.starts_with("Presentation Mode — clicks suppressed · "),
-            "{text}"
-        );
+        // The exact user-visible line: a middle dot, not mojibake from a
+        // mis-decoded source file.
+        assert!(text.starts_with("Presentation Mode · "), "{text}");
         assert!(text.ends_with(" to exit"), "{text}");
         assert!(!text.contains('\u{FFFD}'), "{text}");
     }
@@ -517,10 +706,10 @@ mod tests {
             bottom: 1080,
         };
         assert_eq!(
-            status_pill_rect(primary, 1.0),
+            status_pill_rect(primary, 300, 1.0),
             RECT {
-                left: 1262,
-                top: 1016,
+                left: 1602,
+                top: 1020,
                 right: 1902,
                 bottom: 1062
             }
@@ -533,10 +722,10 @@ mod tests {
             bottom: 1240,
         };
         assert_eq!(
-            status_pill_rect(second, 1.5),
+            status_pill_rect(second, 450, 1.5),
             RECT {
-                left: 2853,
-                top: 1144,
+                left: 3363,
+                top: 1150,
                 right: 3813,
                 bottom: 1213
             }
