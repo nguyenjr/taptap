@@ -1,6 +1,6 @@
 use crate::hand_art::HandStyle;
 use crate::settings::{HotkeyMap, Settings, SoundPreset};
-use crate::tap_effect::TapEffect;
+use crate::tap_effect::{ImpactIntensity, TapEffect};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -12,6 +12,7 @@ pub struct OverlayStateSnapshot {
     pub scale_pct: u32,
     pub hand_style: HandStyle,
     pub tap_effect: TapEffect,
+    pub impact_intensity: ImpactIntensity,
     pub sound: SoundPreset,
     pub volume: u8,
     pub hotkeys: HotkeyMap,
@@ -26,6 +27,7 @@ impl Default for OverlayStateSnapshot {
             scale_pct: settings.scale_pct,
             hand_style: settings.hand_style,
             tap_effect: settings.tap_effect,
+            impact_intensity: settings.impact_intensity,
             sound: settings.sound,
             volume: settings.volume,
             hotkeys: settings.hotkeys,
@@ -48,6 +50,7 @@ pub enum Command {
     SetScale(u32),
     SetHand(HandStyle),
     SetTapEffect(TapEffect),
+    SetImpactIntensity(ImpactIntensity),
     SetSound(SoundPreset),
     SetVolume(u8),
     SettingsLoaded(Settings),
@@ -152,6 +155,7 @@ impl OverlayState {
             scale_pct: snapshot.scale_pct,
             hand_style: snapshot.hand_style,
             tap_effect: snapshot.tap_effect,
+            impact_intensity: snapshot.impact_intensity,
             sound: snapshot.sound,
             volume: snapshot.volume,
             hotkeys: snapshot.hotkeys,
@@ -177,12 +181,14 @@ impl OverlayState {
             Command::SetScale(pct) => state.scale_pct = pct.clamp(50, 200),
             Command::SetHand(style) => state.hand_style = style,
             Command::SetTapEffect(effect) => state.tap_effect = effect,
+            Command::SetImpactIntensity(intensity) => state.impact_intensity = intensity,
             Command::SetSound(preset) => state.sound = preset,
             Command::SetVolume(volume) => state.volume = volume.clamp(0, 100),
             Command::SettingsLoaded(settings) => {
                 state.scale_pct = settings.scale_pct.clamp(50, 200);
                 state.hand_style = settings.hand_style;
                 state.tap_effect = settings.tap_effect;
+                state.impact_intensity = settings.impact_intensity;
                 state.sound = settings.sound;
                 state.volume = settings.volume.clamp(0, 100);
                 state.hotkeys = settings.hotkeys;
@@ -225,7 +231,7 @@ mod tests {
     use crate::hand_art::HandStyle;
     use crate::platform::Hotkey;
     use crate::settings::{HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_ALT};
-    use crate::tap_effect::TapEffect;
+    use crate::tap_effect::{ImpactIntensity, TapEffect};
 
     fn apply(commands: &[Command]) -> OverlayStateSnapshot {
         let state = OverlayState::new();
@@ -407,6 +413,16 @@ mod tests {
         assert_eq!(
             apply(&[Command::SetTapEffect(TapEffect::from_index(9))]).tap_effect,
             TapEffect::COMIC
+        );
+    }
+
+    #[test]
+    fn impact_intensity_selection_applies() {
+        let snapshot = apply(&[Command::SetImpactIntensity(ImpactIntensity::HIGH)]);
+        assert_eq!(snapshot.impact_intensity, ImpactIntensity::HIGH);
+        assert_eq!(
+            apply(&[Command::SetImpactIntensity(ImpactIntensity::from_index(9))]).impact_intensity,
+            ImpactIntensity::MEDIUM
         );
     }
 }

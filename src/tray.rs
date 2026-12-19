@@ -6,7 +6,7 @@ use crate::hand_art::{glove_markup, HandArtParams, HandStyle, HAND_STYLES};
 use crate::overlay_state::OverlayStateSnapshot;
 use crate::platform::{hotkey_binding, Hotkey, MenuAction};
 use crate::settings::{HotkeyMap, SoundPreset, CLICK_SOUNDS};
-use crate::tap_effect::{TapEffect, TAP_EFFECTS};
+use crate::tap_effect::{ImpactIntensity, TapEffect, IMPACT_INTENSITIES, TAP_EFFECTS};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use resvg::usvg::{Options, Tree};
 use tiny_skia::{Pixmap, Transform};
@@ -18,6 +18,7 @@ pub(crate) enum MenuGroup {
     HandSize,
     HandStyle,
     TapEffect,
+    ImpactIntensity,
     ClickSound,
     Volume,
 }
@@ -38,6 +39,7 @@ impl MenuBinding {
         match self.action {
             MenuAction::SetHand(style) => style.binding().label.to_string(),
             MenuAction::SetTapEffect(effect) => effect.binding().label.to_string(),
+            MenuAction::SetImpactIntensity(intensity) => intensity.binding().menu_label.to_string(),
             MenuAction::SetSound(preset) => preset.binding().label.to_string(),
             _ => self.label.expect("menu item has a label").to_string(),
         }
@@ -183,6 +185,17 @@ fn menu_bindings() -> Vec<MenuBinding> {
         });
     }
 
+    for (index, intensity) in IMPACT_INTENSITIES.iter().enumerate() {
+        let level = ImpactIntensity::from_index(index as u8);
+        bindings.push(MenuBinding {
+            id: intensity.menu_id,
+            label: None,
+            hotkey: None,
+            action: MenuAction::SetImpactIntensity(level),
+            group: MenuGroup::ImpactIntensity,
+        });
+    }
+
     for (index, sound) in CLICK_SOUNDS.iter().enumerate() {
         let preset = SoundPreset::from_index(index).expect("menu row comes from the registry");
         bindings.push(MenuBinding {
@@ -205,6 +218,7 @@ fn initially_checked(action: MenuAction, state: OverlayStateSnapshot) -> bool {
         MenuAction::SetScale(pct) => pct == state.scale_pct,
         MenuAction::SetHand(style) => style == state.hand_style,
         MenuAction::SetTapEffect(effect) => effect == state.tap_effect,
+        MenuAction::SetImpactIntensity(intensity) => intensity == state.impact_intensity,
         MenuAction::SetSound(preset) => preset == state.sound,
         MenuAction::SetVolume(volume) => volume == state.volume,
         MenuAction::ScaleUp
@@ -261,6 +275,7 @@ pub(crate) struct TrayControls {
     size_items: Vec<(u32, CheckMenuItem)>,
     hand_items: Vec<(HandStyle, CheckMenuItem)>,
     effect_items: Vec<(TapEffect, CheckMenuItem)>,
+    intensity_items: Vec<(ImpactIntensity, CheckMenuItem)>,
     sound_items: Vec<(SoundPreset, CheckMenuItem)>,
     volume_items: Vec<(u8, CheckMenuItem)>,
 }
@@ -277,6 +292,9 @@ impl TrayControls {
         }
         for (effect, item) in &self.effect_items {
             item.set_checked(*effect == snapshot.tap_effect);
+        }
+        for (intensity, item) in &self.intensity_items {
+            item.set_checked(*intensity == snapshot.impact_intensity);
         }
         for (preset, item) in &self.sound_items {
             item.set_checked(*preset == snapshot.sound);
@@ -340,6 +358,18 @@ pub(crate) fn create_tray_icon() -> TrayControls {
         })
         .collect();
     for (_, item) in &effect_items {
+        let _ = effect_submenu.append(item);
+    }
+    let _ = effect_submenu.append(&PredefinedMenuItem::separator());
+    let intensity_items: Vec<(ImpactIntensity, CheckMenuItem)> = bindings
+        .iter()
+        .filter(|binding| binding.group == MenuGroup::ImpactIntensity)
+        .filter_map(|binding| match binding.action {
+            MenuAction::SetImpactIntensity(level) => Some((level, check_item(binding.action))),
+            _ => None,
+        })
+        .collect();
+    for (_, item) in &intensity_items {
         let _ = effect_submenu.append(item);
     }
 
@@ -425,6 +455,7 @@ pub(crate) fn create_tray_icon() -> TrayControls {
         size_items,
         hand_items,
         effect_items,
+        intensity_items,
         sound_items,
         volume_items,
     }
@@ -588,6 +619,13 @@ mod tests {
                 .find(|binding| binding.action == MenuAction::SetTapEffect(defaults.tap_effect))
                 .map(|binding| binding.id)
                 .expect("the default Tap Effect has a menu row"),
+            menu_bindings()
+                .iter()
+                .find(|binding| {
+                    binding.action == MenuAction::SetImpactIntensity(defaults.impact_intensity)
+                })
+                .map(|binding| binding.id)
+                .expect("the default Impact Intensity has a menu row"),
             menu_bindings()
                 .iter()
                 .find(|binding| binding.action == MenuAction::SetSound(defaults.sound))

@@ -14,7 +14,7 @@ use crate::settings::{
     Settings, SoundPreset, CLICK_SOUNDS, MODIFIER_KEYS,
 };
 use crate::status_window::pointer_monitor_placement;
-use crate::tap_effect::{TapEffect, TAP_EFFECTS};
+use crate::tap_effect::{ImpactIntensity, TapEffect, IMPACT_INTENSITIES, TAP_EFFECTS};
 use crate::theme::{
     active_palette, allow_dark_mode, apply_window_chrome, resolve_theme_mode, rgb_to_colorref,
     set_title_bar_theme, set_window_theme, wide_text, ThemeMode,
@@ -203,7 +203,9 @@ pub(crate) unsafe extern "system" fn settings_wnd_proc(
         if !ptr.is_null() {
             let nmhdr = &*(lparam.0 as *const NMHDR);
             if nmhdr.code == NM_CUSTOMDRAW
-                && (nmhdr.idFrom == ID_SIZE_SLIDER || nmhdr.idFrom == ID_VOLUME_SLIDER)
+                && (nmhdr.idFrom == ID_SIZE_SLIDER
+                    || nmhdr.idFrom == ID_VOLUME_SLIDER
+                    || nmhdr.idFrom == ID_INTENSITY_SLIDER)
             {
                 let nmcd = &*(lparam.0 as *const NMCUSTOMDRAW);
                 if let Some(result) = handle_trackbar_custom_draw(nmcd, &*ptr) {
@@ -346,8 +348,10 @@ pub(crate) struct SettingsDialog {
     tab_order: Vec<HWND>,
     size_slider: HWND,
     volume_slider: HWND,
+    intensity_slider: HWND,
     size_label: HWND,
     volume_label: HWND,
+    intensity_label: HWND,
     warning: HWND,
     fonts: SettingsFonts,
     capturing: Option<Hotkey>,
@@ -416,8 +420,10 @@ impl SettingsDialog {
             let mut effect_combo = HWND::default();
             let mut size_slider = HWND::default();
             let mut volume_slider = HWND::default();
+            let mut intensity_slider = HWND::default();
             let mut size_label = HWND::default();
             let mut volume_label = HWND::default();
+            let mut intensity_label = HWND::default();
             let mut warning = HWND::default();
             let mut hotkey_items = Vec::new();
             let mut tooltip_targets = Vec::new();
@@ -483,8 +489,10 @@ impl SettingsDialog {
                     ID_EFFECT_COMBO => effect_combo = control,
                     ID_SIZE_SLIDER => size_slider = control,
                     ID_VOLUME_SLIDER => volume_slider = control,
+                    ID_INTENSITY_SLIDER => intensity_slider = control,
                     ID_SIZE_LABEL => size_label = control,
                     ID_VOLUME_LABEL => volume_label = control,
+                    ID_INTENSITY_LABEL => intensity_label = control,
                     ID_WARNING => warning = control,
                     id => {
                         if let Some(index) = hotkey_index(id) {
@@ -603,8 +611,10 @@ impl SettingsDialog {
                 tab_order,
                 size_slider,
                 volume_slider,
+                intensity_slider,
                 size_label,
                 volume_label,
+                intensity_label,
                 warning,
                 fonts,
                 capturing: None,
@@ -896,6 +906,12 @@ impl SettingsDialog {
                 LPARAM((100u32 << 16) as isize),
             );
             SendMessageW(
+                self.intensity_slider,
+                TBM_SETRANGE,
+                WPARAM(1),
+                LPARAM((((IMPACT_INTENSITIES.len() - 1) as u32) << 16) as isize),
+            );
+            SendMessageW(
                 self.size_slider,
                 TBM_SETPOS,
                 WPARAM(1),
@@ -907,11 +923,22 @@ impl SettingsDialog {
                 WPARAM(1),
                 LPARAM(self.draft.volume as isize),
             );
+            SendMessageW(
+                self.intensity_slider,
+                TBM_SETPOS,
+                WPARAM(1),
+                LPARAM(self.draft.impact_intensity.as_index() as isize),
+            );
             let _ = InvalidateRect(self.size_slider, None, false);
             let _ = InvalidateRect(self.volume_slider, None, false);
+            let _ = InvalidateRect(self.intensity_slider, None, false);
         }
         Self::set_text(self.size_label, &format!("{}%", self.draft.scale_pct));
         Self::set_text(self.volume_label, &format!("{}%", self.draft.volume));
+        Self::set_text(
+            self.intensity_label,
+            self.draft.impact_intensity.binding().label,
+        );
         unsafe {
             SendMessageW(
                 self.style_combo,
@@ -957,9 +984,15 @@ impl SettingsDialog {
             self.draft.scale_pct = (slider.0 as u32).clamp(50, 200);
             let slider = SendMessageW(self.volume_slider, TBM_GETPOS, WPARAM(0), LPARAM(0));
             self.draft.volume = (slider.0 as u8).clamp(0, 100);
+            let slider = SendMessageW(self.intensity_slider, TBM_GETPOS, WPARAM(0), LPARAM(0));
+            self.draft.impact_intensity = ImpactIntensity::from_index(slider.0 as u8);
         }
         Self::set_text(self.size_label, &format!("{}%", self.draft.scale_pct));
         Self::set_text(self.volume_label, &format!("{}%", self.draft.volume));
+        Self::set_text(
+            self.intensity_label,
+            self.draft.impact_intensity.binding().label,
+        );
         Event::SettingsChanged(self.draft)
     }
 
@@ -1537,8 +1570,10 @@ mod tests {
             tab_order: Vec::new(),
             size_slider: HWND::default(),
             volume_slider: HWND::default(),
+            intensity_slider: HWND::default(),
             size_label: HWND::default(),
             volume_label: HWND::default(),
+            intensity_label: HWND::default(),
             warning: HWND::default(),
             fonts: SettingsFonts::default(),
             capturing: None,
@@ -1896,14 +1931,14 @@ mod tests {
     }
 
     #[test]
-    fn card_sections_define_four_non_overlapping_sections_within_640x720() {
+    fn card_sections_define_four_non_overlapping_sections_within_640x762() {
         assert_eq!(SETTINGS_CLIENT_WIDTH, 640);
-        assert_eq!(SETTINGS_CLIENT_HEIGHT, 720);
+        assert_eq!(SETTINGS_CLIENT_HEIGHT, 762);
         assert_eq!(CARD_SECTIONS.len(), 4);
 
         let expected = [
             ("Hand", 2usize),
-            ("Tap Effect", 1),
+            ("Tap Effect", 2),
             ("Sound", 2),
             ("Global Hotkeys", HOTKEYS_REGISTRY.len()),
         ];
@@ -2070,6 +2105,7 @@ mod tests {
                 ID_SIZE_SLIDER,
                 ID_SIZE_LABEL,
                 ID_EFFECT_COMBO,
+                ID_INTENSITY_SLIDER,
                 ID_SOUND_COMBO,
                 ID_VOLUME_SLIDER,
                 ID_VOLUME_LABEL,
@@ -2531,6 +2567,7 @@ mod tests {
             24,
             0.5,
             None,
+            None,
             TrackbarThumbState::default(),
             dark_theme,
         )
@@ -2574,6 +2611,7 @@ mod tests {
             24,
             0.5,
             Some(thumb_rc),
+            None,
             TrackbarThumbState::default(),
             dark_theme,
         )
@@ -2606,6 +2644,7 @@ mod tests {
             24,
             0.5,
             None,
+            None,
             TrackbarThumbState {
                 focused: true,
                 show_focus_rect: true,
@@ -2635,6 +2674,7 @@ mod tests {
             24,
             0.5,
             None,
+            None,
             TrackbarThumbState {
                 focused: true,
                 show_focus_rect: false,
@@ -2660,6 +2700,7 @@ mod tests {
             24,
             0.5,
             None,
+            None,
             TrackbarThumbState {
                 focused: true,
                 show_focus_rect: true,
@@ -2682,6 +2723,101 @@ mod tests {
             pixmap_rgba(&hc_thumb, 94, 0),
             (sys.window_text.0, sys.window_text.1, sys.window_text.2, 255)
         );
+    }
+
+    #[test]
+    fn discrete_trackbar_paints_opaque_stop_ticks_below_channel() {
+        let sys = test_system_colors();
+        let dark = crate::theme::palette_for_mode(ThemeMode::Dark, sys, (96, 205, 255));
+        let theme = RenderTheme {
+            dpi: 1.0,
+            mode: ThemeMode::Dark,
+            palette: &dark,
+            mica_active: true,
+        };
+        let without_ticks = render_trackbar_pixmap(
+            182,
+            24,
+            0.0,
+            None,
+            None,
+            TrackbarThumbState::default(),
+            theme,
+        )
+        .unwrap();
+        let with_ticks_at_start = render_trackbar_pixmap(
+            182,
+            24,
+            0.0,
+            None,
+            Some(4),
+            TrackbarThumbState::default(),
+            theme,
+        )
+        .unwrap();
+        let with_ticks_at_end = render_trackbar_pixmap(
+            182,
+            24,
+            1.0,
+            None,
+            Some(4),
+            TrackbarThumbState::default(),
+            theme,
+        )
+        .unwrap();
+
+        assert!(with_ticks_at_start
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| p[3] == 255));
+        assert!(with_ticks_at_end
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| p[3] == 255));
+
+        let outer_r = trackbar_outer_radius(24, 1.0);
+        let track_left = outer_r;
+        let track_right = 182.0 - outer_r;
+        let tick_y = 18;
+        let expected_tick = (dark.muted_fg.0, dark.muted_fg.1, dark.muted_fg.2, 255);
+        let expected_bg = (dark.card_bg.0, dark.card_bg.1, dark.card_bg.2, 255);
+        for index in 0..4 {
+            let t = index as f32 / 3.0;
+            let tx = (track_left + (track_right - track_left) * t - 0.5).clamp(0.0, 181.0) as u32;
+            let with_ticks = if index == 0 {
+                &with_ticks_at_end
+            } else {
+                &with_ticks_at_start
+            };
+            assert_eq!(
+                pixmap_rgba(with_ticks, tx, tick_y),
+                expected_tick,
+                "tick {index} missing at ({tx}, {tick_y})"
+            );
+            if index != 0 {
+                assert_eq!(
+                    pixmap_rgba(&without_ticks, tx, tick_y),
+                    expected_bg,
+                    "continuous trackbar should not paint tick {index}"
+                );
+            }
+        }
+        let without_ticks_at_end = render_trackbar_pixmap(
+            182,
+            24,
+            1.0,
+            None,
+            None,
+            TrackbarThumbState::default(),
+            theme,
+        )
+        .unwrap();
+        let tx0 = (track_left - 0.5).clamp(0.0, 181.0) as u32;
+        assert_eq!(pixmap_rgba(&without_ticks_at_end, tx0, tick_y), expected_bg);
     }
 
     #[test]
@@ -2764,8 +2900,10 @@ mod tests {
             tab_order: Vec::new(),
             size_slider: HWND::default(),
             volume_slider: HWND::default(),
+            intensity_slider: HWND::default(),
             size_label: HWND::default(),
             volume_label: HWND::default(),
+            intensity_label: HWND::default(),
             warning: HWND::default(),
             fonts: SettingsFonts::default(),
             capturing: None,

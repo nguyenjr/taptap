@@ -2,7 +2,7 @@ use crate::hand_art::HandStyle;
 use crate::settings::{
     format_hotkey_spec, HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_CONTROL, MOD_SHIFT,
 };
-use crate::tap_effect::TapEffect;
+use crate::tap_effect::{ImpactIntensity, TapEffect};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hotkey {
@@ -136,6 +136,7 @@ pub enum MenuAction {
     SetScale(u32),
     SetHand(HandStyle),
     SetTapEffect(TapEffect),
+    SetImpactIntensity(ImpactIntensity),
     SetSound(SoundPreset),
     SetVolume(u8),
     OpenSettings,
