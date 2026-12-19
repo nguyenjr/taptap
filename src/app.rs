@@ -65,6 +65,9 @@ impl App {
                     MenuAction::SetScale(pct) => Command::SetScale(pct),
                     MenuAction::SetHand(style) => Command::SetHand(style),
                     MenuAction::SetTapEffect(effect) => Command::SetTapEffect(effect),
+                    MenuAction::SetImpactIntensity(intensity) => {
+                        Command::SetImpactIntensity(intensity)
+                    }
                     MenuAction::SetSound(preset) => Command::SetSound(preset),
                     MenuAction::SetVolume(volume) => Command::SetVolume(volume),
                     MenuAction::OpenSettings => {
@@ -175,6 +178,7 @@ impl App {
                 | Command::SetScale(_)
                 | Command::SetHand(_)
                 | Command::SetTapEffect(_)
+                | Command::SetImpactIntensity(_)
                 | Command::SetSound(_)
                 | Command::SetVolume(_)
         );
@@ -206,7 +210,7 @@ mod tests {
     use crate::overlay_state::OverlayState;
     use crate::platform::{Effect, Event, FakePlatform, Hotkey, MenuAction, NotifyKind};
     use crate::settings::{HotkeyMap, HotkeySpec, Settings, SoundPreset, MOD_ALT};
-    use crate::tap_effect::TapEffect;
+    use crate::tap_effect::{ImpactIntensity, TapEffect};
     use std::sync::Arc;
 
     fn run(events: Vec<Event>) -> (App, Vec<Effect>) {
@@ -308,6 +312,22 @@ mod tests {
         assert!(platform.effects.contains(&Effect::StateChanged));
         assert!(platform.effects.contains(&Effect::SaveSettings(Settings {
             tap_effect: TapEffect::WINTER,
+            ..Default::default()
+        })));
+    }
+
+    #[test]
+    fn impact_intensity_selection_changes_state_and_saves() {
+        let mut platform = FakePlatform::new(vec![]);
+        let mut app = App::new(Arc::new(OverlayState::new()));
+        app.handle(
+            Event::Menu(MenuAction::SetImpactIntensity(ImpactIntensity::OFF)),
+            &mut platform,
+        );
+        assert_eq!(app.state().impact_intensity, ImpactIntensity::OFF);
+        assert!(platform.effects.contains(&Effect::StateChanged));
+        assert!(platform.effects.contains(&Effect::SaveSettings(Settings {
+            impact_intensity: ImpactIntensity::OFF,
             ..Default::default()
         })));
     }

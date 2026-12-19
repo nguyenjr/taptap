@@ -327,7 +327,7 @@ fn run_render_thread(
             while let Ok(ev) = rx.try_recv() {
                 match ev {
                     InputEvent::LeftDown => {
-                        animator.tap(snapshot.tap_effect);
+                        animator.tap(snapshot.tap_effect, snapshot.impact_intensity);
                         audio.play_tap(animator.combo_heat, snapshot.sound, snapshot.volume);
                         force_topmost = true;
                     }

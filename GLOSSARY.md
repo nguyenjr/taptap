@@ -5,7 +5,7 @@ TapTap replaces the Windows pointer with an animated hand. This glossary names t
 ## Language
 
 **Overlay State**:
-The current combination of Active, Presentation Mode, Hand Style, Hand Size, Tap Effect, Click Sound, Volume and Global Hotkeys that governs how the Overlay behaves.
+The current combination of Active, Presentation Mode, Hand Style, Hand Size, Tap Effect, Impact Intensity, Click Sound, Volume and Global Hotkeys that governs how the Overlay behaves.
 _Avoid_: AppState, runtime state, settings snapshot
 
 **Global Hotkeys**:
@@ -47,6 +47,10 @@ _Avoid_: Burst, effect, ray
 **Tap Effect**:
 The selectable style of Impact drawn during a Tap.
 _Avoid_: Effect, particle, theme
+
+**Impact Intensity**:
+How prominent the Impact visual is during a Tap: Off, Low, Medium (default), or High.
+_Avoid_: Effect strength, burst level, opacity
 
 **Comic**:
 The default Tap Effect: cartoon rays and shockwave arcs.

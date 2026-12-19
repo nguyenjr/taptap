@@ -1,7 +1,7 @@
 use crate::fs_util::{app_data_dir, atomic_write};
 use crate::hand_art::HandStyle;
 use crate::platform::{Hotkey, HOTKEYS, HOTKEYS_REGISTRY};
-use crate::tap_effect::TapEffect;
+use crate::tap_effect::{ImpactIntensity, TapEffect};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -261,6 +261,7 @@ pub struct Settings {
     pub scale_pct: u32,
     pub hand_style: HandStyle,
     pub tap_effect: TapEffect,
+    pub impact_intensity: ImpactIntensity,
     pub sound: SoundPreset,
     pub volume: u8,
     pub hotkeys: HotkeyMap,
@@ -272,6 +273,7 @@ impl Default for Settings {
             scale_pct: 100,
             hand_style: HandStyle::default(),
             tap_effect: TapEffect::default(),
+            impact_intensity: ImpactIntensity::default(),
             sound: SoundPreset::default(),
             volume: 100,
             hotkeys: HotkeyMap::default(),
@@ -313,6 +315,16 @@ fn parse_tap_effect(value: &str, settings: &mut Settings) {
 
 fn format_tap_effect(settings: &Settings) -> String {
     settings.tap_effect.binding().id.to_string()
+}
+
+fn parse_impact_intensity(value: &str, settings: &mut Settings) {
+    if let Some(intensity) = ImpactIntensity::from_id(&value.trim().to_ascii_lowercase()) {
+        settings.impact_intensity = intensity;
+    }
+}
+
+fn format_impact_intensity(settings: &Settings) -> String {
+    settings.impact_intensity.binding().id.to_string()
 }
 
 fn parse_sound(value: &str, settings: &mut Settings) {
@@ -441,6 +453,11 @@ const FIELDS: &[Field] = &[
         format: format_tap_effect,
     },
     Field {
+        key: "impact_intensity",
+        parse: parse_impact_intensity,
+        format: format_impact_intensity,
+    },
+    Field {
         key: "sound",
         parse: parse_sound,
         format: format_sound,
@@ -533,7 +550,7 @@ mod tests {
     };
     use crate::hand_art::HandStyle;
     use crate::platform::Hotkey;
-    use crate::tap_effect::TapEffect;
+    use crate::tap_effect::{ImpactIntensity, TapEffect};
     use crate::test_support::TempDir;
     use std::fs;
     use std::path::PathBuf;
@@ -811,7 +828,17 @@ mod tests {
         settings.save_to(&file).unwrap();
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
-            "scale_pct=100\nhand_style=gingerbread\ntap_effect=winter\nsound=jingle\nvolume=100\nhotkey_toggle_active=6:80\nhotkey_toggle_presentation=6:77\nhotkey_quit=6:81\nhotkey_scale_up=6:187\nhotkey_scale_down=6:189\n"
+            "scale_pct=100\nhand_style=gingerbread\ntap_effect=winter\nimpact_intensity=medium\nsound=jingle\nvolume=100\nhotkey_toggle_active=6:80\nhotkey_toggle_presentation=6:77\nhotkey_quit=6:81\nhotkey_scale_up=6:187\nhotkey_scale_down=6:189\n"
+        );
+        fs::write(&file, "impact_intensity=High\n").unwrap();
+        assert_eq!(
+            Settings::load_from(&file).unwrap().impact_intensity,
+            ImpactIntensity::HIGH
+        );
+        fs::write(&file, "impact_intensity=unknown\n").unwrap();
+        assert_eq!(
+            Settings::load_from(&file).unwrap().impact_intensity,
+            ImpactIntensity::MEDIUM
         );
         fs::write(&file, "tap_effect=Winter\n").unwrap();
         assert_eq!(

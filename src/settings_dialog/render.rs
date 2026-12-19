@@ -12,8 +12,8 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW,
     EndPaint, FillRect, GetStockObject, InvalidateRect, ScreenToClient, SelectObject, SetBkMode,
     SetTextColor, BLACK_BRUSH, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HBITMAP, HBRUSH, HDC, HFONT, PAINTSTRUCT, SRCCOPY,
-    TRANSPARENT,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HBITMAP, HBRUSH, HDC, HFONT, PAINTSTRUCT,
+    SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
     BeginBufferedPaint, BufferedPaintClear, BufferedPaintSetAlpha, CloseThemeData, DrawThemeTextEx,
@@ -27,12 +27,26 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Foreground color for Settings `Static` labels (`ID_WARNING` and standard
-/// labels), shared by owner-draw and `WM_CTLCOLORSTATIC`.
-pub(crate) fn static_text_color(ctrl_id: usize, palette: ThemePalette) -> (u8, u8, u8) {
+/// Foreground color for Settings `Static` labels (`ID_WARNING`,
+/// `ID_INTENSITY_LABEL`, and standard labels), shared by owner-draw and
+/// `WM_CTLCOLORSTATIC`.
+pub(crate) fn static_text_color(
+    ctrl_id: usize,
+    mode: ThemeMode,
+    palette: ThemePalette,
+) -> (u8, u8, u8) {
     match ctrl_id {
         ID_WARNING => palette.warning_fg,
+        ID_INTENSITY_LABEL => edit_text_color(mode, palette),
         _ => palette.text_fg,
+    }
+}
+
+/// Horizontal text alignment for Settings `Static` labels.
+pub(crate) fn static_text_align(ctrl_id: usize) -> DRAW_TEXT_FORMAT {
+    match ctrl_id {
+        ID_INTENSITY_LABEL => DT_RIGHT,
+        _ => DT_LEFT,
     }
 }
 
@@ -1183,11 +1197,15 @@ pub(super) unsafe fn draw_owner_static(dis: &DRAWITEMSTRUCT, state: &SettingsThe
         return;
     }
 
-    let fg = static_text_color(dis.CtlID as usize, state.palette);
+    let fg = static_text_color(dis.CtlID as usize, state.mode, state.palette);
     let outside_card = state.outside_card_statics.contains(&dis.hwndItem);
     let font = HFONT(SendMessageW(dis.hwndItem, WM_GETFONT, WPARAM(0), LPARAM(0)).0 as *mut _);
     let text = SettingsDialog::get_text(dis.hwndItem);
-    let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+    let flags = static_text_align(dis.CtlID as usize)
+        | DT_VCENTER
+        | DT_SINGLELINE
+        | DT_NOPREFIX
+        | DT_END_ELLIPSIS;
 
     if outside_card && state.mica_active {
         let mut buf_dc = HDC::default();
@@ -1420,7 +1438,7 @@ pub(crate) struct TrackbarThumbState {
     pub(crate) show_focus_rect: bool,
 }
 
-fn trackbar_outer_radius(height: u32, dpi: f32) -> f32 {
+pub(crate) fn trackbar_outer_radius(height: u32, dpi: f32) -> f32 {
     (8.5 * dpi).min((height as f32 - 2.0) * 0.5).max(4.0)
 }
 
@@ -1509,6 +1527,7 @@ pub(crate) fn render_trackbar_pixmap(
     height: u32,
     ratio: f32,
     thumb_rect: Option<RECT>,
+    tick_stops: Option<usize>,
     state: TrackbarThumbState,
     theme: RenderTheme<'_>,
 ) -> Option<Pixmap> {
@@ -1595,6 +1614,40 @@ pub(crate) fn render_trackbar_pixmap(
         }
     }
 
+    if let Some(stops) = tick_stops.filter(|&stops| stops >= 2) {
+        let tick_w = (1.0 * dpi).max(1.0);
+        let tick_h = (4.0 * dpi).round().max(2.0);
+        let tick_y = (track_y + track_h + 2.0 * dpi).min(h - tick_h);
+        let tick_color = if theme.mode == ThemeMode::HighContrast {
+            palette.text_fg
+        } else {
+            palette.muted_fg
+        };
+        let mut tick_paint = Paint::default();
+        tick_paint.set_color_rgba8(tick_color.0, tick_color.1, tick_color.2, 255);
+        tick_paint.anti_alias = false;
+        let last = (stops - 1) as f32;
+        for index in 0..stops {
+            let t = index as f32 / last;
+            let tx = (track_left + track_w * t - tick_w * 0.5).clamp(0.0, w - tick_w);
+            let mut pb = PathBuilder::new();
+            pb.move_to(tx, tick_y);
+            pb.line_to(tx + tick_w, tick_y);
+            pb.line_to(tx + tick_w, tick_y + tick_h);
+            pb.line_to(tx, tick_y + tick_h);
+            pb.close();
+            if let Some(tick_path) = pb.finish() {
+                pixmap.fill_path(
+                    &tick_path,
+                    &tick_paint,
+                    FillRule::Winding,
+                    Transform::default(),
+                    None,
+                );
+            }
+        }
+    }
+
     draw_trackbar_thumb_on_pixmap(&mut pixmap, cx, cy, outer_r, state, theme);
 
     if state.focused && state.show_focus_rect {
@@ -1672,11 +1725,14 @@ pub(super) unsafe fn handle_trackbar_custom_draw(
         focused,
         show_focus_rect,
     };
+    let tick_stops = (nmcd.hdr.idFrom == ID_INTENSITY_SLIDER)
+        .then_some(crate::tap_effect::IMPACT_INTENSITIES.len());
     if let Some(pixmap) = render_trackbar_pixmap(
         w as u32,
         h as u32,
         ratio,
         thumb_rect,
+        tick_stops,
         thumb_state,
         state.render_theme(),
     ) {
