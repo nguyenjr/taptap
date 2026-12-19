@@ -28,7 +28,7 @@ The Impact drawn on every Tap is selectable:
 - **Sakura** — outlined cherry-blossom petals swaying and drifting gently downward.
 - **Ripple** — concentric inked rings expanding smoothly with tiny splash droplets.
 
-Both effects scatter in every direction, and Combo Heat grows their count, size, travel distance, and colour. **Impact Intensity** (`Off`, `Low`, `Medium` default, or `High`) scales the Impact on top of Combo Heat without changing Hand animation or Click Sound.
+All five effects scatter in every direction, and Combo Heat grows their count, size, travel distance, and colour. **Impact Intensity** (`Off`, `Low`, `Medium` default, or `High`) scales the Impact on top of Combo Heat without changing Hand animation or Click Sound.
 
 ---
 

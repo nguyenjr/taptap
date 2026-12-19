@@ -220,6 +220,7 @@ struct BurstShard {
     delay: f32,
     phase: f32,
     variant: u8,
+    color_index: u8,
 }
 
 struct ImpactBurst {
@@ -327,7 +328,8 @@ impl TapAnimator {
                     rng.gen_range(0.012..0.032)
                 },
                 phase: rng.gen_range(0.0..std::f32::consts::TAU),
-                variant: (i % 6) as u8,
+                variant: (i % 3) as u8,
+                color_index: rng.gen_range(0..CONFETTI_COLORS.len()) as u8,
             });
         }
 
@@ -529,23 +531,26 @@ impl TapAnimator {
 
 const HEAT_GROWTH: f32 = 0.24;
 
-fn winter_color(heat: f32) -> (u8, u8, u8) {
+fn lerp_heat_color(from: (u8, u8, u8), to: (u8, u8, u8), heat: f32) -> (u8, u8, u8) {
     let t = (heat / 12.0).clamp(0.0, 1.0);
-    (255 - (135.0 * t) as u8, 255 - (65.0 * t) as u8, 255)
-}
-
-fn sakura_color(heat: f32) -> (u8, u8, u8) {
-    let t = (heat / 12.0).clamp(0.0, 1.0);
+    let lerp_u8 = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
     (
-        255 - (11.0 * t) as u8,
-        228 - (114.0 * t) as u8,
-        238 - (56.0 * t) as u8,
+        lerp_u8(from.0, to.0),
+        lerp_u8(from.1, to.1),
+        lerp_u8(from.2, to.2),
     )
 }
 
+fn winter_color(heat: f32) -> (u8, u8, u8) {
+    lerp_heat_color((255, 255, 255), (120, 190, 255), heat)
+}
+
+fn sakura_color(heat: f32) -> (u8, u8, u8) {
+    lerp_heat_color((255, 228, 238), (244, 114, 182), heat)
+}
+
 fn ripple_color(heat: f32) -> (u8, u8, u8) {
-    let t = (heat / 12.0).clamp(0.0, 1.0);
-    (255 - (199.0 * t) as u8, 255 - (29.0 * t) as u8, 255)
+    lerp_heat_color((255, 255, 255), (56, 226, 255), heat)
 }
 
 const CONFETTI_COLORS: [(u8, u8, u8); 6] = [
@@ -626,6 +631,19 @@ fn fill_inked(
         Transform::default(),
         None,
     );
+}
+
+/// Fills `path` with a black outline stroke underneath, recording both bounds.
+fn fill_outlined(
+    canvas: &mut Pixmap,
+    bounds: &mut DrawBounds,
+    path: &Path,
+    color: (u8, u8, u8),
+    outline_width: f32,
+    alpha: u8,
+) {
+    stroke_recorded(canvas, bounds, path, (0, 0, 0), outline_width, alpha);
+    fill_inked(canvas, bounds, path, color, alpha);
 }
 
 fn arm_point(cx: f32, cy: f32, dx: f32, dy: f32, along: f32, lateral: f32) -> (f32, f32) {
@@ -884,7 +902,7 @@ fn draw_confetti_burst(
 ) {
     let cx = HOTSPOT_X as f32;
     let cy = HOTSPOT_Y as f32;
-    let heat_factor = 1.0 + b.heat_at_spawn * 0.16;
+    let heat_factor = 1.0 + b.heat_at_spawn * 0.08;
 
     for shard in &b.shards {
         let local_age = b.age - shard.delay;
@@ -894,7 +912,7 @@ fn draw_confetti_burst(
         let local_max = b.max_age - shard.delay;
         let (p, ease_out, pop_env) = shard_envelope(local_age, local_max);
 
-        let dist = (12.0 + ease_out * 44.0 * heat_factor * shard.speed_mult) * effect_scale;
+        let dist = (10.0 + ease_out * 30.0 * heat_factor * shard.speed_mult) * effect_scale;
         let sway = (p * 7.0 + shard.phase).sin() * 5.0 * effect_scale;
         let px = cx + shard.angle.cos() * dist + sway;
         let py = cy + shard.angle.sin() * dist + p * p * 40.0 * effect_scale;
@@ -906,7 +924,7 @@ fn draw_confetti_burst(
         let rot = shard.angle + shard.angular_vel * local_age * 3.0;
         let (cos_r, sin_r) = (rot.cos(), rot.sin());
         let flip = (local_age * 14.0 + shard.phase).cos().abs().max(0.32);
-        let color = CONFETTI_COLORS[shard.variant as usize % CONFETTI_COLORS.len()];
+        let color = CONFETTI_COLORS[shard.color_index as usize];
         let outline_w = 3.2 * effect_scale;
         let alpha = ((1.0 - p.powf(2.6)) * 255.0) as u8;
 
@@ -926,8 +944,7 @@ fn draw_confetti_burst(
                 pb.line_to(x3, y3);
                 pb.close();
                 if let Some(path) = pb.finish() {
-                    stroke_recorded(canvas, bounds, &path, (0, 0, 0), outline_w, alpha);
-                    fill_inked(canvas, bounds, &path, color, alpha);
+                    fill_outlined(canvas, bounds, &path, color, outline_w, alpha);
                 }
             }
             1 => {
@@ -944,8 +961,7 @@ fn draw_confetti_burst(
                 pb.line_to(x2, y2);
                 pb.close();
                 if let Some(path) = pb.finish() {
-                    stroke_recorded(canvas, bounds, &path, (0, 0, 0), outline_w, alpha);
-                    fill_inked(canvas, bounds, &path, color, alpha);
+                    fill_outlined(canvas, bounds, &path, color, outline_w, alpha);
                 }
             }
             _ => {
@@ -981,7 +997,7 @@ fn draw_sakura_burst(
 ) {
     let cx = HOTSPOT_X as f32;
     let cy = HOTSPOT_Y as f32;
-    let heat_factor = 1.0 + b.heat_at_spawn * 0.16;
+    let heat_factor = 1.0 + b.heat_at_spawn * 0.08;
     let color = sakura_color(b.heat_at_spawn);
 
     for shard in &b.shards {
@@ -992,7 +1008,7 @@ fn draw_sakura_burst(
         let local_max = b.max_age - shard.delay;
         let (p, ease_out, pop_env) = shard_envelope(local_age, local_max);
 
-        let dist = (14.0 + ease_out * 40.0 * heat_factor * shard.speed_mult) * effect_scale;
+        let dist = (10.0 + ease_out * 28.0 * heat_factor * shard.speed_mult) * effect_scale;
         let sway = (p * 6.5 + shard.phase).sin() * 13.0 * effect_scale;
         let px = cx + shard.angle.cos() * dist + sway;
         let py = cy + shard.angle.sin() * dist + p * p * 38.0 * effect_scale;
@@ -1023,8 +1039,7 @@ fn draw_sakura_burst(
         pb.close();
 
         if let Some(path) = pb.finish() {
-            stroke_recorded(canvas, bounds, &path, (0, 0, 0), 3.2 * effect_scale, alpha);
-            fill_inked(canvas, bounds, &path, color, alpha);
+            fill_outlined(canvas, bounds, &path, color, 3.2 * effect_scale, alpha);
         }
     }
 }
@@ -1050,7 +1065,7 @@ fn draw_ripple_burst(
 
     for i in 0..ring_count {
         let stagger = i as f32 * 0.055;
-        let span = (b.max_age - stagger * 0.8).max(0.05);
+        let span = (b.max_age - stagger).max(0.05);
         let rp = ((b.age - stagger) / span).clamp(0.0, 1.0);
         if rp <= 0.0 || rp >= 1.0 {
             continue;
@@ -1061,18 +1076,7 @@ fn draw_ripple_burst(
         let thickness = ((3.6 - rp * 2.2) * effect_scale).max(1.0);
 
         let mut ring = PathBuilder::new();
-        let steps = 28;
-        for s in 0..=steps {
-            let a = std::f32::consts::TAU * (s as f32 / steps as f32);
-            let px = cx + a.cos() * radius;
-            let py = cy + a.sin() * radius;
-            if s == 0 {
-                ring.move_to(px, py);
-            } else {
-                ring.line_to(px, py);
-            }
-        }
-        ring.close();
+        ring.push_circle(cx, cy, radius);
 
         if let Some(ring_path) = ring.finish() {
             stroke_inked(
@@ -1106,8 +1110,7 @@ fn draw_ripple_burst(
         let mut pb = PathBuilder::new();
         pb.push_circle(px, py, r);
         if let Some(path) = pb.finish() {
-            stroke_recorded(canvas, bounds, &path, (0, 0, 0), 1.8 * effect_scale, alpha);
-            fill_inked(canvas, bounds, &path, color, alpha);
+            fill_outlined(canvas, bounds, &path, color, 1.8 * effect_scale, alpha);
         }
     }
 }
