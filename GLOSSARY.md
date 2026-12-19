@@ -60,6 +60,18 @@ _Avoid_: Rays, burst
 A Tap Effect that draws outlined snowflakes and a frost ring instead of rays.
 _Avoid_: Snow, snowflake effect
 
+**Confetti**:
+A Tap Effect that scatters tumbling rectangles, triangles, and curved ribbons with a gentle gravity drop.
+_Avoid_: Streamers, party popper
+
+**Sakura**:
+A Tap Effect that drifts outlined cherry-blossom petals gently downward with a sway.
+_Avoid_: Petals, cherry blossom
+
+**Ripple**:
+A Tap Effect that expands concentric inked rings with small splash droplets.
+_Avoid_: Waves, water rings
+
 **Click Sound**:
 The sound played when the Hand Taps.
 _Avoid_: Audio preset, sound effect

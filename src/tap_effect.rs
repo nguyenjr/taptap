@@ -10,6 +10,9 @@ impl Default for TapEffect {
 impl TapEffect {
     pub const COMIC: Self = Self(0);
     pub const WINTER: Self = Self(1);
+    pub const CONFETTI: Self = Self(2);
+    pub const SAKURA: Self = Self(3);
+    pub const RIPPLE: Self = Self(4);
 
     pub fn from_index(index: u8) -> Self {
         if (index as usize) < TAP_EFFECTS.len() {
@@ -69,6 +72,36 @@ pub const TAP_EFFECTS: &[TapEffectBinding] = &[
             shards_base: 2,
             shards_per_heat: 0.45,
             shards_max: 6,
+        },
+    },
+    TapEffectBinding {
+        id: "confetti",
+        menu_id: "effect-confetti",
+        label: "Confetti",
+        burst: BurstTuning {
+            shards_base: 6,
+            shards_per_heat: 0.7,
+            shards_max: 14,
+        },
+    },
+    TapEffectBinding {
+        id: "sakura",
+        menu_id: "effect-sakura",
+        label: "Sakura",
+        burst: BurstTuning {
+            shards_base: 4,
+            shards_per_heat: 0.6,
+            shards_max: 11,
+        },
+    },
+    TapEffectBinding {
+        id: "ripple",
+        menu_id: "effect-ripple",
+        label: "Ripple",
+        burst: BurstTuning {
+            shards_base: 2,
+            shards_per_heat: 0.35,
+            shards_max: 5,
         },
     },
 ];
@@ -184,8 +217,11 @@ mod tests {
     #[test]
     fn registry_ids_are_unique_and_append_only() {
         let ids: Vec<&str> = TAP_EFFECTS.iter().map(|binding| binding.id).collect();
-        assert_eq!(ids, vec!["comic", "winter"]);
+        assert_eq!(ids, vec!["comic", "winter", "confetti", "sakura", "ripple"]);
         assert_eq!(TapEffect::from_id("winter"), Some(TapEffect::WINTER));
+        assert_eq!(TapEffect::from_id("confetti"), Some(TapEffect::CONFETTI));
+        assert_eq!(TapEffect::from_id("sakura"), Some(TapEffect::SAKURA));
+        assert_eq!(TapEffect::from_id("ripple"), Some(TapEffect::RIPPLE));
         assert_eq!(TapEffect::from_id("unknown"), None);
         assert_eq!(TapEffect::from_index(9), TapEffect::default());
     }

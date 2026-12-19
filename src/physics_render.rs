@@ -218,6 +218,8 @@ struct BurstShard {
     length_mult: f32,
     speed_mult: f32,
     delay: f32,
+    phase: f32,
+    variant: u8,
 }
 
 struct ImpactBurst {
@@ -324,18 +326,27 @@ impl TapAnimator {
                 } else {
                     rng.gen_range(0.012..0.032)
                 },
+                phase: rng.gen_range(0.0..std::f32::consts::TAU),
+                variant: (i % 6) as u8,
             });
         }
 
-        let arc = (effect != TapEffect::WINTER).then(|| {
+        let arc = (effect == TapEffect::COMIC).then(|| {
             let center = (-112.0f32 + rng.gen_range(-20.0..20.0)).to_radians();
             let sweep = rng.gen_range(55.0f32..95.0f32).to_radians();
             (center - sweep * 0.5, sweep)
         });
 
+        let base_max_age = match effect {
+            TapEffect::CONFETTI => (0.36 + self.combo_heat * 0.016).min(0.54),
+            TapEffect::SAKURA => (0.40 + self.combo_heat * 0.018).min(0.60),
+            TapEffect::RIPPLE => (0.26 + self.combo_heat * 0.014).min(0.42),
+            _ => (0.19 + self.combo_heat * 0.012).min(0.32),
+        };
+
         self.bursts.push(ImpactBurst {
             age: 0.0,
-            max_age: (0.19 + self.combo_heat * 0.012).min(0.32) * mult.duration_mult,
+            max_age: base_max_age * mult.duration_mult,
             heat_at_spawn: self.combo_heat,
             scale_mult: mult.scale_mult,
             effect,
@@ -392,10 +403,14 @@ impl TapAnimator {
     fn draw_impact_bursts(&mut self, effect_scale: f32, bounds: &mut DrawBounds) {
         for b in &self.bursts {
             let burst_scale = effect_scale * b.scale_mult;
-            if b.effect == TapEffect::WINTER {
-                draw_winter_burst(&mut self.canvas, b, burst_scale, bounds);
-            } else {
-                draw_comic_burst(&mut self.canvas, b, burst_scale, bounds);
+            match b.effect {
+                TapEffect::WINTER => draw_winter_burst(&mut self.canvas, b, burst_scale, bounds),
+                TapEffect::CONFETTI => {
+                    draw_confetti_burst(&mut self.canvas, b, burst_scale, bounds);
+                }
+                TapEffect::SAKURA => draw_sakura_burst(&mut self.canvas, b, burst_scale, bounds),
+                TapEffect::RIPPLE => draw_ripple_burst(&mut self.canvas, b, burst_scale, bounds),
+                _ => draw_comic_burst(&mut self.canvas, b, burst_scale, bounds),
             }
         }
     }
@@ -518,6 +533,29 @@ fn winter_color(heat: f32) -> (u8, u8, u8) {
     let t = (heat / 12.0).clamp(0.0, 1.0);
     (255 - (135.0 * t) as u8, 255 - (65.0 * t) as u8, 255)
 }
+
+fn sakura_color(heat: f32) -> (u8, u8, u8) {
+    let t = (heat / 12.0).clamp(0.0, 1.0);
+    (
+        255 - (11.0 * t) as u8,
+        228 - (114.0 * t) as u8,
+        238 - (56.0 * t) as u8,
+    )
+}
+
+fn ripple_color(heat: f32) -> (u8, u8, u8) {
+    let t = (heat / 12.0).clamp(0.0, 1.0);
+    (255 - (199.0 * t) as u8, 255 - (29.0 * t) as u8, 255)
+}
+
+const CONFETTI_COLORS: [(u8, u8, u8); 6] = [
+    (244, 63, 94),
+    (250, 204, 21),
+    (34, 211, 238),
+    (74, 222, 128),
+    (168, 85, 247),
+    (251, 146, 60),
+];
 
 fn comic_color(heat: f32) -> (u8, u8, u8) {
     if heat < 2.0 {
@@ -834,13 +872,255 @@ fn draw_winter_burst(
     }
 }
 
+fn rotate_local(cx: f32, cy: f32, lx: f32, ly: f32, cos_r: f32, sin_r: f32) -> (f32, f32) {
+    (cx + lx * cos_r - ly * sin_r, cy + lx * sin_r + ly * cos_r)
+}
+
+fn draw_confetti_burst(
+    canvas: &mut Pixmap,
+    b: &ImpactBurst,
+    effect_scale: f32,
+    bounds: &mut DrawBounds,
+) {
+    let cx = HOTSPOT_X as f32;
+    let cy = HOTSPOT_Y as f32;
+    let heat_factor = 1.0 + b.heat_at_spawn * 0.16;
+
+    for shard in &b.shards {
+        let local_age = b.age - shard.delay;
+        if local_age <= 0.0 {
+            continue;
+        }
+        let local_max = b.max_age - shard.delay;
+        let (p, ease_out, pop_env) = shard_envelope(local_age, local_max);
+
+        let dist = (12.0 + ease_out * 44.0 * heat_factor * shard.speed_mult) * effect_scale;
+        let sway = (p * 7.0 + shard.phase).sin() * 5.0 * effect_scale;
+        let px = cx + shard.angle.cos() * dist + sway;
+        let py = cy + shard.angle.sin() * dist + p * p * 40.0 * effect_scale;
+        let sz = (11.5 + b.heat_at_spawn * 0.85) * shard.length_mult * pop_env * effect_scale;
+        if sz < 1.2 {
+            continue;
+        }
+
+        let rot = shard.angle + shard.angular_vel * local_age * 3.0;
+        let (cos_r, sin_r) = (rot.cos(), rot.sin());
+        let flip = (local_age * 14.0 + shard.phase).cos().abs().max(0.32);
+        let color = CONFETTI_COLORS[shard.variant as usize % CONFETTI_COLORS.len()];
+        let outline_w = 3.2 * effect_scale;
+        let alpha = ((1.0 - p.powf(2.6)) * 255.0) as u8;
+
+        match shard.variant % 3 {
+            0 => {
+                // Outlined tumbling rectangle.
+                let hw = sz * 0.7;
+                let hh = sz * 0.42 * flip;
+                let mut pb = PathBuilder::new();
+                let (x0, y0) = rotate_local(px, py, -hw, -hh, cos_r, sin_r);
+                let (x1, y1) = rotate_local(px, py, hw, -hh, cos_r, sin_r);
+                let (x2, y2) = rotate_local(px, py, hw, hh, cos_r, sin_r);
+                let (x3, y3) = rotate_local(px, py, -hw, hh, cos_r, sin_r);
+                pb.move_to(x0, y0);
+                pb.line_to(x1, y1);
+                pb.line_to(x2, y2);
+                pb.line_to(x3, y3);
+                pb.close();
+                if let Some(path) = pb.finish() {
+                    stroke_recorded(canvas, bounds, &path, (0, 0, 0), outline_w, alpha);
+                    fill_inked(canvas, bounds, &path, color, alpha);
+                }
+            }
+            1 => {
+                // Outlined tumbling triangle.
+                let top_y = -sz * 0.7 * flip;
+                let bot_y = sz * 0.55 * flip;
+                let hw = sz * 0.65;
+                let mut pb = PathBuilder::new();
+                let (x0, y0) = rotate_local(px, py, 0.0, top_y, cos_r, sin_r);
+                let (x1, y1) = rotate_local(px, py, hw, bot_y, cos_r, sin_r);
+                let (x2, y2) = rotate_local(px, py, -hw, bot_y, cos_r, sin_r);
+                pb.move_to(x0, y0);
+                pb.line_to(x1, y1);
+                pb.line_to(x2, y2);
+                pb.close();
+                if let Some(path) = pb.finish() {
+                    stroke_recorded(canvas, bounds, &path, (0, 0, 0), outline_w, alpha);
+                    fill_inked(canvas, bounds, &path, color, alpha);
+                }
+            }
+            _ => {
+                // Curved ribbon arc.
+                let mut pb = PathBuilder::new();
+                let (x0, y0) = rotate_local(px, py, -sz, 0.0, cos_r, sin_r);
+                let (xc, yc) = rotate_local(px, py, 0.0, -sz * 0.7 * flip, cos_r, sin_r);
+                let (x1, y1) = rotate_local(px, py, sz, 0.0, cos_r, sin_r);
+                pb.move_to(x0, y0);
+                pb.quad_to(xc, yc, x1, y1);
+                if let Some(path) = pb.finish() {
+                    let core_w = (3.6 * effect_scale).max(0.8);
+                    stroke_inked(
+                        canvas,
+                        bounds,
+                        &path,
+                        color,
+                        core_w + 3.2 * effect_scale,
+                        core_w,
+                        alpha,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn draw_sakura_burst(
+    canvas: &mut Pixmap,
+    b: &ImpactBurst,
+    effect_scale: f32,
+    bounds: &mut DrawBounds,
+) {
+    let cx = HOTSPOT_X as f32;
+    let cy = HOTSPOT_Y as f32;
+    let heat_factor = 1.0 + b.heat_at_spawn * 0.16;
+    let color = sakura_color(b.heat_at_spawn);
+
+    for shard in &b.shards {
+        let local_age = b.age - shard.delay;
+        if local_age <= 0.0 {
+            continue;
+        }
+        let local_max = b.max_age - shard.delay;
+        let (p, ease_out, pop_env) = shard_envelope(local_age, local_max);
+
+        let dist = (14.0 + ease_out * 40.0 * heat_factor * shard.speed_mult) * effect_scale;
+        let sway = (p * 6.5 + shard.phase).sin() * 13.0 * effect_scale;
+        let px = cx + shard.angle.cos() * dist + sway;
+        let py = cy + shard.angle.sin() * dist + p * p * 38.0 * effect_scale;
+        let sz = (12.5 + b.heat_at_spawn * 0.9) * shard.length_mult * pop_env * effect_scale;
+        if sz < 1.2 {
+            continue;
+        }
+
+        let rot =
+            shard.angle + shard.angular_vel * local_age * 2.0 + (p * 5.0 + shard.phase).sin() * 0.5;
+        let (cos_r, sin_r) = (rot.cos(), rot.sin());
+        let alpha = ((1.0 - p.powf(2.5)) * 255.0) as u8;
+
+        let mut pb = PathBuilder::new();
+        let (x0, y0) = rotate_local(px, py, 0.0, sz * 0.85, cos_r, sin_r);
+        let (lc1x, lc1y) = rotate_local(px, py, -sz * 0.95, sz * 0.2, cos_r, sin_r);
+        let (lc2x, lc2y) = rotate_local(px, py, -sz * 0.8, -sz * 0.9, cos_r, sin_r);
+        let (ltx, lty) = rotate_local(px, py, -sz * 0.22, -sz * 0.72, cos_r, sin_r);
+        let (nx, ny) = rotate_local(px, py, 0.0, -sz * 0.42, cos_r, sin_r);
+        let (rtx, rty) = rotate_local(px, py, sz * 0.22, -sz * 0.72, cos_r, sin_r);
+        let (rc1x, rc1y) = rotate_local(px, py, sz * 0.8, -sz * 0.9, cos_r, sin_r);
+        let (rc2x, rc2y) = rotate_local(px, py, sz * 0.95, sz * 0.2, cos_r, sin_r);
+        pb.move_to(x0, y0);
+        pb.cubic_to(lc1x, lc1y, lc2x, lc2y, ltx, lty);
+        pb.line_to(nx, ny);
+        pb.line_to(rtx, rty);
+        pb.cubic_to(rc1x, rc1y, rc2x, rc2y, x0, y0);
+        pb.close();
+
+        if let Some(path) = pb.finish() {
+            stroke_recorded(canvas, bounds, &path, (0, 0, 0), 3.2 * effect_scale, alpha);
+            fill_inked(canvas, bounds, &path, color, alpha);
+        }
+    }
+}
+
+fn draw_ripple_burst(
+    canvas: &mut Pixmap,
+    b: &ImpactBurst,
+    effect_scale: f32,
+    bounds: &mut DrawBounds,
+) {
+    let cx = HOTSPOT_X as f32;
+    let cy = HOTSPOT_Y as f32;
+    let heat_factor = 1.0 + b.heat_at_spawn * 0.16;
+    let color = ripple_color(b.heat_at_spawn);
+
+    let ring_count = if b.heat_at_spawn >= 7.0 {
+        3
+    } else if b.heat_at_spawn >= 2.0 {
+        2
+    } else {
+        1
+    };
+
+    for i in 0..ring_count {
+        let stagger = i as f32 * 0.055;
+        let span = (b.max_age - stagger * 0.8).max(0.05);
+        let rp = ((b.age - stagger) / span).clamp(0.0, 1.0);
+        if rp <= 0.0 || rp >= 1.0 {
+            continue;
+        }
+        let ease_out = 1.0 - (1.0 - rp).powi(3);
+        let alpha = ((1.0 - rp * rp) * 255.0) as u8;
+        let radius = (7.0 + ease_out * (34.0 + i as f32 * 7.0) * heat_factor * 0.85) * effect_scale;
+        let thickness = ((3.6 - rp * 2.2) * effect_scale).max(1.0);
+
+        let mut ring = PathBuilder::new();
+        let steps = 28;
+        for s in 0..=steps {
+            let a = std::f32::consts::TAU * (s as f32 / steps as f32);
+            let px = cx + a.cos() * radius;
+            let py = cy + a.sin() * radius;
+            if s == 0 {
+                ring.move_to(px, py);
+            } else {
+                ring.line_to(px, py);
+            }
+        }
+        ring.close();
+
+        if let Some(ring_path) = ring.finish() {
+            stroke_inked(
+                canvas,
+                bounds,
+                &ring_path,
+                color,
+                thickness + 2.6 * effect_scale,
+                thickness,
+                alpha,
+            );
+        }
+    }
+
+    for shard in &b.shards {
+        let local_age = b.age - shard.delay;
+        if local_age <= 0.0 {
+            continue;
+        }
+        let local_max = b.max_age - shard.delay;
+        let (p, ease_out, pop_env) = shard_envelope(local_age, local_max);
+
+        let dist = (14.0 + ease_out * 30.0 * shard.speed_mult) * effect_scale;
+        let px = cx + shard.angle.cos() * dist;
+        let py = cy + shard.angle.sin() * dist + p * p * 10.0 * effect_scale;
+        let r = 2.8 * pop_env * effect_scale;
+        if r < 1.0 {
+            continue;
+        }
+        let alpha = (pop_env * 255.0) as u8;
+        let mut pb = PathBuilder::new();
+        pb.push_circle(px, py, r);
+        if let Some(path) = pb.finish() {
+            stroke_recorded(canvas, bounds, &path, (0, 0, 0), 1.8 * effect_scale, alpha);
+            fill_inked(canvas, bounds, &path, color, alpha);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        add_snowflake, fill_inked, hand_svg, stroke_recorded, winter_color, DirtyRect, DrawBounds,
-        ImpactIntensity, TapAnimator, TapEffect, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y,
+        add_snowflake, fill_inked, hand_svg, ripple_color, sakura_color, stroke_recorded,
+        winter_color, DirtyRect, DrawBounds, ImpactIntensity, TapAnimator, TapEffect, CANVAS_SIZE,
+        HOTSPOT_X, HOTSPOT_Y,
     };
     use crate::hand_art::{HandStyle, HAND_STYLES};
+    use crate::tap_effect::TAP_EFFECTS;
     use resvg::usvg::{Options, Tree};
     use tiny_skia::{PathBuilder, Pixmap, Rect};
 
@@ -982,11 +1262,14 @@ mod tests {
                 render_and_check(&mut animator, 1.5, 1.75, style);
             }
 
-            // The other Impact effect at High intensity.
-            animator.tap(TapEffect::WINTER, ImpactIntensity::HIGH);
-            for _ in 0..6 {
-                animator.step(0.016, 1.0);
-                render_and_check(&mut animator, 1.0, 1.0, style);
+            // Every registered Tap Effect stays inside the tracked dirty rect.
+            for index in 0..TAP_EFFECTS.len() {
+                let effect = TapEffect::from_index(index as u8);
+                animator.tap(effect, ImpactIntensity::HIGH);
+                for _ in 0..6 {
+                    animator.step(0.016, 1.0);
+                    render_and_check(&mut animator, 1.0, 1.0, style);
+                }
             }
         }
     }
@@ -1040,6 +1323,14 @@ mod tests {
     }
 
     #[test]
+    fn sakura_and_ripple_colors_shift_with_heat() {
+        assert_eq!(sakura_color(0.0), (255, 228, 238));
+        assert_eq!(sakura_color(12.0), (244, 114, 182));
+        assert_eq!(ripple_color(0.0), (255, 255, 255));
+        assert_eq!(ripple_color(12.0), (56, 226, 255));
+    }
+
+    #[test]
     fn a_fresh_animator_is_at_rest_and_a_tap_starts_it() {
         let mut animator = TapAnimator::new();
         assert!(!animator.is_animating());
@@ -1072,14 +1363,20 @@ mod tests {
 
     #[test]
     fn a_tapped_animator_settles_again() {
-        let mut animator = TapAnimator::new();
-        animator.tap(TapEffect::WINTER, ImpactIntensity::MEDIUM);
-        for _ in 0..200 {
-            animator.decay_heat(0.05);
-            animator.step(0.05, 1.0);
+        for index in 0..TAP_EFFECTS.len() {
+            let effect = TapEffect::from_index(index as u8);
+            let mut animator = TapAnimator::new();
+            animator.tap(effect, ImpactIntensity::MEDIUM);
+            for _ in 0..200 {
+                animator.decay_heat(0.05);
+                animator.step(0.05, 1.0);
+            }
+            assert_eq!(animator.combo_heat, 0.0);
+            assert!(
+                !animator.is_animating(),
+                "effect {index} should have settled"
+            );
         }
-        assert_eq!(animator.combo_heat, 0.0);
-        assert!(!animator.is_animating(), "everything should have settled");
     }
 
     #[test]

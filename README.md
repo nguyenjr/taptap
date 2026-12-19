@@ -24,6 +24,9 @@ The Impact drawn on every Tap is selectable:
 
 - **Comic** (default) — tapered comic rays with staggered timing and a shockwave arc.
 - **Winter** — outlined six-arm snowflakes with chevron branches and a frost ring.
+- **Confetti** — tumbling outlined rectangles, triangles, and curved ribbons with a gravity drop.
+- **Sakura** — outlined cherry-blossom petals swaying and drifting gently downward.
+- **Ripple** — concentric inked rings expanding smoothly with tiny splash droplets.
 
 Both effects scatter in every direction, and Combo Heat grows their count, size, travel distance, and colour. **Impact Intensity** (`Off`, `Low`, `Medium` default, or `High`) scales the Impact on top of Combo Heat without changing Hand animation or Click Sound.
 
@@ -33,7 +36,7 @@ Both effects scatter in every direction, and Combo Heat grows their count, size,
 
 - **Transparent click-through overlay** — renders above applications without blocking the input underneath.
 - **Spring-driven animation** — damped oscillators drive translation, wrist tilt, and scaling. Rapid clicks compound combo heat, winding the hand up for harder strikes.
-- **Tap effects** — Comic (tapered rays, staggered bursts, shockwave arcs) or Winter (outlined six-arm snowflakes with chevron branches, centre dots, and a frost ring), with selectable Impact Intensity (`Off`, `Low`, `Medium` default, or `High`). Bursts scatter in every direction, and combo heat grows their count, size, travel distance, and colour.
+- **Tap effects** — Comic (tapered rays, staggered bursts, shockwave arcs), Winter (outlined six-arm snowflakes with chevron branches, centre dots, and a frost ring), Confetti (tumbling rectangles, triangles, and ribbons), Sakura (swaying cherry-blossom petals), or Ripple (concentric inked rings and splash droplets), with selectable Impact Intensity (`Off`, `Low`, `Medium` default, or `High`). Bursts scatter in every direction, and combo heat grows their count, size, travel distance, and colour.
 - **Procedural audio** — five built-in click sounds (Wood Knock, Click, Bell, balloon-pop Pop, and Jingle Bell) generated in memory with no asset files. Combo heat raises pitch and intensity; volume runs from Off to 100%.
 - **Presentation Mode** — while the overlay is Active, suppresses left and right mouse clicks globally while keeping the animation and sound, so you can point at screen elements without activating them. Middle-click, the back/forward buttons, and scrolling are not suppressed. A status line at the bottom-right of the screen shows while Presentation Mode is suppressing clicks and names the exit hotkey.
 - **Customizable hand size** — presets (75%, 100%, 135%, 175%) plus 10% steps, clamped to 50–200%.
@@ -67,7 +70,7 @@ Right-click the tray icon to:
 - Toggle Active and Presentation Mode.
 - Choose a hand size from the presets or the 10% increase/decrease items.
 - Choose a Hand Style: Classic or Gingerbread.
-- Choose a Tap Effect (Comic or Winter) and its Impact Intensity (Off, Low, Medium (Default), or High).
+- Choose a Tap Effect (Comic, Winter, Confetti, Sakura, or Ripple) and its Impact Intensity (Off, Low, Medium (Default), or High).
 - Choose a Click Sound: Wood Knock, Click, Bell, Pop, or Jingle Bell.
 - Choose a Volume: Off, Quiet (25%), 50%, 75%, or 100%. `Off` replaces the old Mute Audio item.
 - Open the Settings window.
@@ -97,7 +100,7 @@ hotkey_scale_up=6:187
 hotkey_scale_down=6:189
 ```
 
-Missing or invalid values fall back to the defaults (`100`, `classic`, `comic`, `medium`, `wood`, `100`, and the default hotkeys); unknown keys are ignored. `hand_style` accepts `classic` or `gingerbread`; `tap_effect` accepts `comic` or `winter`; `impact_intensity` accepts `off`, `low`, `medium`, or `high`; `sound` also accepts `jingle`. Set `volume=0` (or pick **Off** in the tray) for silence. Hotkey values are `<modifiers>:<virtual-key>` in decimal, where modifiers are Alt `1`, Control `2`, Shift `4` and Win `8` combined; the Settings window writes these for you.
+Missing or invalid values fall back to the defaults (`100`, `classic`, `comic`, `medium`, `wood`, `100`, and the default hotkeys); unknown keys are ignored. `hand_style` accepts `classic` or `gingerbread`; `tap_effect` accepts `comic`, `winter`, `confetti`, `sakura`, or `ripple`; `impact_intensity` accepts `off`, `low`, `medium`, or `high`; `sound` also accepts `jingle`. Set `volume=0` (or pick **Off** in the tray) for silence. Hotkey values are `<modifiers>:<virtual-key>` in decimal, where modifiers are Alt `1`, Control `2`, Shift `4` and Win `8` combined; the Settings window writes these for you.
 
 ### Troubleshooting
 
