@@ -1,6 +1,6 @@
 use crate::hand_art::{HandArtParams, HandStyle, HAND_STYLES};
 use crate::spring::Spring;
-use crate::tap_effect::TapEffect;
+use crate::tap_effect::{ImpactIntensity, TapEffect};
 use rand::Rng;
 use resvg::usvg::{Options, Tree};
 use tiny_skia::{
@@ -224,6 +224,7 @@ struct ImpactBurst {
     age: f32,
     max_age: f32,
     heat_at_spawn: f32,
+    scale_mult: f32,
     effect: TapEffect,
     shards: Vec<BurstShard>,
     /// Shockwave arc: `(start_rad, sweep_rad)`. Comic only.
@@ -270,27 +271,37 @@ impl TapAnimator {
         }
     }
 
-    pub fn tap(&mut self, effect: TapEffect) {
+    pub fn tap(&mut self, effect: TapEffect, intensity: ImpactIntensity) {
         self.combo_heat = (self.combo_heat + 1.2).min(12.0);
-        let intensity = 1.0 + self.combo_heat * 0.18;
+        let motion = 1.0 + self.combo_heat * 0.18;
 
-        self.tap_spring
-            .set(-12.0 * intensity.min(2.2), 620.0 * intensity);
+        self.tap_spring.set(-12.0 * motion.min(2.2), 620.0 * motion);
         self.tilt_spring
-            .set(10.0 * intensity.min(2.0), -360.0 * intensity);
+            .set(10.0 * motion.min(2.0), -360.0 * motion);
         self.scale_spring.add_velocity(2.2);
-        self.spawn_impact_burst(effect);
+        self.spawn_impact_burst(effect, intensity);
     }
 
     pub fn release(&mut self) {
         self.tap_spring.add_velocity(-140.0);
     }
 
-    fn spawn_impact_burst(&mut self, effect: TapEffect) {
+    fn spawn_impact_burst(&mut self, effect: TapEffect, intensity: ImpactIntensity) {
+        if intensity == ImpactIntensity::OFF {
+            return;
+        }
         let mut rng = rand::thread_rng();
         let tuning = effect.binding().burst;
-        let num_shards = (tuning.shards_base + (self.combo_heat * tuning.shards_per_heat) as usize)
-            .min(tuning.shards_max);
+        let mult = intensity.binding().tuning;
+        let num_shards = if intensity == ImpactIntensity::MEDIUM {
+            // Preserve the original integer-truncation formula 1:1 at Medium rather than rounding.
+            (tuning.shards_base + (self.combo_heat * tuning.shards_per_heat) as usize)
+                .min(tuning.shards_max)
+        } else {
+            let max_shards = ((tuning.shards_max as f32 * mult.shard_mult).round() as usize).max(1);
+            let raw_shards = tuning.shards_base as f32 + self.combo_heat * tuning.shards_per_heat;
+            ((raw_shards * mult.shard_mult).round() as usize).clamp(1, max_shards)
+        };
 
         let mut shards = Vec::with_capacity(num_shards);
         for i in 0..num_shards {
@@ -324,8 +335,9 @@ impl TapAnimator {
 
         self.bursts.push(ImpactBurst {
             age: 0.0,
-            max_age: (0.19 + self.combo_heat * 0.012).min(0.32),
+            max_age: (0.19 + self.combo_heat * 0.012).min(0.32) * mult.duration_mult,
             heat_at_spawn: self.combo_heat,
+            scale_mult: mult.scale_mult,
             effect,
             shards,
             arc,
@@ -379,10 +391,11 @@ impl TapAnimator {
 
     fn draw_impact_bursts(&mut self, effect_scale: f32, bounds: &mut DrawBounds) {
         for b in &self.bursts {
+            let burst_scale = effect_scale * b.scale_mult;
             if b.effect == TapEffect::WINTER {
-                draw_winter_burst(&mut self.canvas, b, effect_scale, bounds);
+                draw_winter_burst(&mut self.canvas, b, burst_scale, bounds);
             } else {
-                draw_comic_burst(&mut self.canvas, b, effect_scale, bounds);
+                draw_comic_burst(&mut self.canvas, b, burst_scale, bounds);
             }
         }
     }
@@ -825,7 +838,7 @@ fn draw_winter_burst(
 mod tests {
     use super::{
         add_snowflake, fill_inked, hand_svg, stroke_recorded, winter_color, DirtyRect, DrawBounds,
-        TapAnimator, TapEffect, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y,
+        ImpactIntensity, TapAnimator, TapEffect, CANVAS_SIZE, HOTSPOT_X, HOTSPOT_Y,
     };
     use crate::hand_art::{HandStyle, HAND_STYLES};
     use resvg::usvg::{Options, Tree};
@@ -956,7 +969,7 @@ mod tests {
             render_and_check(&mut animator, 1.0, 1.0, style);
 
             // Mid-Tap, with an Impact burst alive.
-            animator.tap(TapEffect::COMIC);
+            animator.tap(TapEffect::COMIC, ImpactIntensity::MEDIUM);
             for _ in 0..3 {
                 animator.step(0.016, 1.0);
             }
@@ -969,8 +982,8 @@ mod tests {
                 render_and_check(&mut animator, 1.5, 1.75, style);
             }
 
-            // The other Impact effect.
-            animator.tap(TapEffect::WINTER);
+            // The other Impact effect at High intensity.
+            animator.tap(TapEffect::WINTER, ImpactIntensity::HIGH);
             for _ in 0..6 {
                 animator.step(0.016, 1.0);
                 render_and_check(&mut animator, 1.0, 1.0, style);
@@ -1030,14 +1043,14 @@ mod tests {
     fn a_fresh_animator_is_at_rest_and_a_tap_starts_it() {
         let mut animator = TapAnimator::new();
         assert!(!animator.is_animating());
-        animator.tap(TapEffect::COMIC);
+        animator.tap(TapEffect::COMIC, ImpactIntensity::MEDIUM);
         assert!(animator.is_animating());
     }
 
     #[test]
     fn heat_decays_on_the_wall_clock_even_without_frames() {
         let mut animator = TapAnimator::new();
-        animator.tap(TapEffect::COMIC);
+        animator.tap(TapEffect::COMIC, ImpactIntensity::MEDIUM);
         let heat = animator.combo_heat;
         animator.decay_heat(0.5);
         assert!((animator.combo_heat - heat * (-0.8f32).exp()).abs() < 1e-6);
@@ -1048,7 +1061,7 @@ mod tests {
     #[test]
     fn steps_alone_do_not_decay_heat() {
         let mut animator = TapAnimator::new();
-        animator.tap(TapEffect::COMIC);
+        animator.tap(TapEffect::COMIC, ImpactIntensity::MEDIUM);
         let heat = animator.combo_heat;
         animator.step(0.016, 1.0);
         assert_eq!(animator.combo_heat, heat);
@@ -1060,13 +1073,22 @@ mod tests {
     #[test]
     fn a_tapped_animator_settles_again() {
         let mut animator = TapAnimator::new();
-        animator.tap(TapEffect::WINTER);
+        animator.tap(TapEffect::WINTER, ImpactIntensity::MEDIUM);
         for _ in 0..200 {
             animator.decay_heat(0.05);
             animator.step(0.05, 1.0);
         }
         assert_eq!(animator.combo_heat, 0.0);
         assert!(!animator.is_animating(), "everything should have settled");
+    }
+
+    #[test]
+    fn off_intensity_skips_burst_while_still_animating_hand() {
+        let mut animator = TapAnimator::new();
+        animator.tap(TapEffect::COMIC, ImpactIntensity::OFF);
+        assert!(animator.bursts.is_empty());
+        assert!(animator.is_animating());
+        assert!(animator.combo_heat > 0.0);
     }
 
     #[test]

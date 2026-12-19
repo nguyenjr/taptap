@@ -25,7 +25,7 @@ The Impact drawn on every Tap is selectable:
 - **Comic** (default) — tapered comic rays with staggered timing and a shockwave arc.
 - **Winter** — outlined six-arm snowflakes with chevron branches and a frost ring.
 
-Both effects scatter in every direction, and Combo Heat grows their count, size, travel distance, and colour.
+Both effects scatter in every direction, and Combo Heat grows their count, size, travel distance, and colour. **Impact Intensity** (`Off`, `Low`, `Medium` default, or `High`) scales the Impact on top of Combo Heat without changing Hand animation or Click Sound.
 
 ---
 
@@ -33,7 +33,7 @@ Both effects scatter in every direction, and Combo Heat grows their count, size,
 
 - **Transparent click-through overlay** — renders above applications without blocking the input underneath.
 - **Spring-driven animation** — damped oscillators drive translation, wrist tilt, and scaling. Rapid clicks compound combo heat, winding the hand up for harder strikes.
-- **Tap effects** — Comic (tapered rays, staggered bursts, shockwave arcs) or Winter (outlined six-arm snowflakes with chevron branches, centre dots, and a frost ring). Bursts scatter in every direction, and combo heat grows their count, size, travel distance, and colour.
+- **Tap effects** — Comic (tapered rays, staggered bursts, shockwave arcs) or Winter (outlined six-arm snowflakes with chevron branches, centre dots, and a frost ring), with selectable Impact Intensity (`Off`, `Low`, `Medium` default, or `High`). Bursts scatter in every direction, and combo heat grows their count, size, travel distance, and colour.
 - **Procedural audio** — five built-in click sounds (Wood Knock, Click, Bell, balloon-pop Pop, and Jingle Bell) generated in memory with no asset files. Combo heat raises pitch and intensity; volume runs from Off to 100%.
 - **Presentation Mode** — while the overlay is Active, suppresses left and right mouse clicks globally while keeping the animation and sound, so you can point at screen elements without activating them. Middle-click, the back/forward buttons, and scrolling are not suppressed. A status line at the bottom-right of the screen shows while Presentation Mode is suppressing clicks and names the exit hotkey.
 - **Customizable hand size** — presets (75%, 100%, 135%, 175%) plus 10% steps, clamped to 50–200%.
@@ -41,7 +41,7 @@ Both effects scatter in every direction, and Combo Heat grows their count, size,
 - **Robust failsafes** — restores the system cursors on exit, crash, or emergency termination.
 - **Single-instance enforcement** — a global OS mutex guarantees only one instance runs.
 - **Per-monitor DPI scaling** — keeps the hand correctly sized on mixed-DPI displays.
-- **Persisted settings** — hand size, tap effect, click sound, and volume survive restarts.
+- **Persisted settings** — hand size, hand style, tap effect, impact intensity, click sound, and volume survive restarts.
 - **Settings window** — Windows 11-inspired four-card layout (**Hand**, **Tap Effect**, **Sound**, **Global Hotkeys**) with Light, Dark, and High Contrast Windows Themes, live system accent color, Windows 11 Mica backdrop (solid fallback on Windows 10), hover tooltips, and live previews.
 
 ---
@@ -67,7 +67,7 @@ Right-click the tray icon to:
 - Toggle Active and Presentation Mode.
 - Choose a hand size from the presets or the 10% increase/decrease items.
 - Choose a Hand Style: Classic or Gingerbread.
-- Choose a Tap Effect: Comic or Winter.
+- Choose a Tap Effect (Comic or Winter) and its Impact Intensity (Off, Low, Medium (Default), or High).
 - Choose a Click Sound: Wood Knock, Click, Bell, Pop, or Jingle Bell.
 - Choose a Volume: Off, Quiet (25%), 50%, 75%, or 100%. `Off` replaces the old Mute Audio item.
 - Open the Settings window.
@@ -81,12 +81,13 @@ Some windows run elevated (Task Manager, an administrator console). Windows does
 
 ## Settings
 
-Hand style, tap effect, hand size, click sound, and volume are saved to `%APPDATA%\taptap\settings.txt` (or `settings.txt` in the current directory if `APPDATA` is unset). The file uses simple `key=value` lines:
+Hand style, tap effect, impact intensity, hand size, click sound, and volume are saved to `%APPDATA%\taptap\settings.txt` (or `settings.txt` in the current directory if `APPDATA` is unset). The file uses simple `key=value` lines:
 
 ```text
 scale_pct=100
 hand_style=classic
 tap_effect=comic
+impact_intensity=medium
 sound=wood
 volume=100
 hotkey_toggle_active=6:80
@@ -96,7 +97,7 @@ hotkey_scale_up=6:187
 hotkey_scale_down=6:189
 ```
 
-Missing or invalid values fall back to the defaults (`100`, `classic`, `comic`, `wood`, `100`, and the default hotkeys); unknown keys are ignored. `hand_style` accepts `classic` or `gingerbread`; `tap_effect` accepts `comic` or `winter`; `sound` also accepts `jingle`. Set `volume=0` (or pick **Off** in the tray) for silence. Hotkey values are `<modifiers>:<virtual-key>` in decimal, where modifiers are Alt `1`, Control `2`, Shift `4` and Win `8` combined; the Settings window writes these for you.
+Missing or invalid values fall back to the defaults (`100`, `classic`, `comic`, `medium`, `wood`, `100`, and the default hotkeys); unknown keys are ignored. `hand_style` accepts `classic` or `gingerbread`; `tap_effect` accepts `comic` or `winter`; `impact_intensity` accepts `off`, `low`, `medium`, or `high`; `sound` also accepts `jingle`. Set `volume=0` (or pick **Off** in the tray) for silence. Hotkey values are `<modifiers>:<virtual-key>` in decimal, where modifiers are Alt `1`, Control `2`, Shift `4` and Win `8` combined; the Settings window writes these for you.
 
 ### Troubleshooting
 

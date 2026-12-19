@@ -198,6 +198,7 @@ pub(crate) fn control_tooltip_text(id: usize) -> Option<&'static str> {
         ID_EFFECT_COMBO => {
             Some("Choose the Impact visual drawn around the fingertip during a Tap.")
         }
+        ID_INTENSITY_SLIDER => Some("Adjust Impact Intensity: Off, Low, Medium, or High."),
         ID_SOUND_COMBO => Some("Choose the sound played when the Hand Taps."),
         ID_VOLUME_SLIDER => Some("Adjust Click Sound loudness (0%â€“100%)."),
         ID_VOLUME_LABEL => Some("Type a Volume percentage (0%â€“100%) and press Enter."),
@@ -258,7 +259,7 @@ pub(crate) fn center_window_in_work_area(
 }
 
 pub(crate) const SETTINGS_CLIENT_WIDTH: i32 = 640;
-pub(crate) const SETTINGS_CLIENT_HEIGHT: i32 = 720;
+pub(crate) const SETTINGS_CLIENT_HEIGHT: i32 = 762;
 pub(crate) const CARD_CORNER_RADIUS: i32 = 8;
 pub(crate) const CARD_ROW_HEIGHT: i32 = 42;
 const CARD_X: i32 = 24;
@@ -330,9 +331,9 @@ impl CardSectionLayout {
 
 pub(crate) const CARD_SECTIONS: [CardSectionLayout; 4] = [
     CardSectionLayout::new("Hand", 60, 84, 2),
-    CardSectionLayout::new("Tap Effect", 180, 204, 1),
-    CardSectionLayout::new("Sound", 258, 282, 2),
-    CardSectionLayout::new("Global Hotkeys", 378, 402, HOTKEYS_REGISTRY.len()),
+    CardSectionLayout::new("Tap Effect", 180, 204, 2),
+    CardSectionLayout::new("Sound", 300, 324, 2),
+    CardSectionLayout::new("Global Hotkeys", 420, 444, HOTKEYS_REGISTRY.len()),
 ];
 
 pub(crate) const ID_CLOSE: usize = 2001;
@@ -343,9 +344,11 @@ pub(crate) const ID_EFFECT_COMBO: usize = 2102;
 pub(crate) const ID_HOTKEY_BASE: usize = 2300;
 pub(crate) const ID_SIZE_SLIDER: usize = 2401;
 pub(crate) const ID_VOLUME_SLIDER: usize = 2402;
+pub(crate) const ID_INTENSITY_SLIDER: usize = 2403;
 pub(crate) const ID_SIZE_LABEL: usize = 2501;
 pub(crate) const ID_VOLUME_LABEL: usize = 2502;
 pub(crate) const ID_WARNING: usize = 2503;
+pub(crate) const ID_INTENSITY_LABEL: usize = 2504;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ControlKind {
@@ -384,7 +387,7 @@ pub(crate) struct ControlSpec {
 
 impl ControlSpec {
     pub(crate) fn is_tab_stop(&self) -> bool {
-        self.id != 0 && self.id != ID_WARNING
+        self.id != 0 && self.id != ID_WARNING && self.id != ID_INTENSITY_LABEL
     }
 }
 
@@ -426,6 +429,9 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
     const SLIDER_W: i32 = 188;
     const SLIDER_H: i32 = 24;
     const SLIDER_OFFSET_Y: i32 = 9;
+    const INTENSITY_SLIDER_W: i32 = 182;
+    const INTENSITY_LABEL_X: i32 = 540;
+    const INTENSITY_LABEL_W: i32 = 60;
     const EDIT_X: i32 = 546;
     const EDIT_W: i32 = 54;
     const EDIT_H: i32 = 26;
@@ -553,6 +559,40 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
         ID_EFFECT_COMBO,
         FontRole::Body,
     );
+    let intensity_row = tap_effect.row_top(1);
+    push(
+        ControlKind::Static,
+        "Intensity",
+        SS_OWNERDRAW,
+        LABEL_X,
+        intensity_row + LABEL_OFFSET_Y,
+        LABEL_W,
+        LABEL_H,
+        0,
+        FontRole::Body,
+    );
+    push(
+        ControlKind::Trackbar,
+        "",
+        TBS_NOTICKS,
+        SLIDER_X,
+        intensity_row + SLIDER_OFFSET_Y,
+        INTENSITY_SLIDER_W,
+        SLIDER_H,
+        ID_INTENSITY_SLIDER,
+        FontRole::Body,
+    );
+    push(
+        ControlKind::Static,
+        "Medium",
+        SS_OWNERDRAW,
+        INTENSITY_LABEL_X,
+        intensity_row + LABEL_OFFSET_Y,
+        INTENSITY_LABEL_W,
+        LABEL_H,
+        ID_INTENSITY_LABEL,
+        FontRole::Body,
+    );
 
     // Section 3: Sound
     let sound = CARD_SECTIONS[2];
@@ -670,7 +710,7 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
         "",
         SS_OWNERDRAW,
         HEADER_X,
-        626,
+        668,
         HEADER_WIDTH,
         22,
         ID_WARNING,
@@ -681,7 +721,7 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
         "Restore defaults",
         BS_OWNERDRAW as u32,
         CARD_X,
-        672,
+        714,
         136,
         32,
         ID_RESTORE_DEFAULTS,
@@ -692,7 +732,7 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
         "Close",
         BS_OWNERDRAW as u32,
         520,
-        672,
+        714,
         96,
         32,
         ID_CLOSE,

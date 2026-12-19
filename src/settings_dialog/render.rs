@@ -1420,7 +1420,7 @@ pub(crate) struct TrackbarThumbState {
     pub(crate) show_focus_rect: bool,
 }
 
-fn trackbar_outer_radius(height: u32, dpi: f32) -> f32 {
+pub(crate) fn trackbar_outer_radius(height: u32, dpi: f32) -> f32 {
     (8.5 * dpi).min((height as f32 - 2.0) * 0.5).max(4.0)
 }
 
@@ -1509,6 +1509,7 @@ pub(crate) fn render_trackbar_pixmap(
     height: u32,
     ratio: f32,
     thumb_rect: Option<RECT>,
+    tick_stops: Option<usize>,
     state: TrackbarThumbState,
     theme: RenderTheme<'_>,
 ) -> Option<Pixmap> {
@@ -1595,6 +1596,40 @@ pub(crate) fn render_trackbar_pixmap(
         }
     }
 
+    if let Some(stops) = tick_stops.filter(|&stops| stops >= 2) {
+        let tick_w = (1.0 * dpi).max(1.0);
+        let tick_h = (4.0 * dpi).round().max(2.0);
+        let tick_y = (track_y + track_h + 2.0 * dpi).min(h - tick_h);
+        let tick_color = if theme.mode == ThemeMode::HighContrast {
+            palette.text_fg
+        } else {
+            palette.muted_fg
+        };
+        let mut tick_paint = Paint::default();
+        tick_paint.set_color_rgba8(tick_color.0, tick_color.1, tick_color.2, 255);
+        tick_paint.anti_alias = false;
+        let last = (stops - 1) as f32;
+        for index in 0..stops {
+            let t = index as f32 / last;
+            let tx = (track_left + track_w * t - tick_w * 0.5).clamp(0.0, w - tick_w);
+            let mut pb = PathBuilder::new();
+            pb.move_to(tx, tick_y);
+            pb.line_to(tx + tick_w, tick_y);
+            pb.line_to(tx + tick_w, tick_y + tick_h);
+            pb.line_to(tx, tick_y + tick_h);
+            pb.close();
+            if let Some(tick_path) = pb.finish() {
+                pixmap.fill_path(
+                    &tick_path,
+                    &tick_paint,
+                    FillRule::Winding,
+                    Transform::default(),
+                    None,
+                );
+            }
+        }
+    }
+
     draw_trackbar_thumb_on_pixmap(&mut pixmap, cx, cy, outer_r, state, theme);
 
     if state.focused && state.show_focus_rect {
@@ -1672,11 +1707,14 @@ pub(super) unsafe fn handle_trackbar_custom_draw(
         focused,
         show_focus_rect,
     };
+    let tick_stops = (nmcd.hdr.idFrom == ID_INTENSITY_SLIDER)
+        .then_some(crate::tap_effect::IMPACT_INTENSITIES.len());
     if let Some(pixmap) = render_trackbar_pixmap(
         w as u32,
         h as u32,
         ratio,
         thumb_rect,
+        tick_stops,
         thumb_state,
         state.render_theme(),
     ) {

@@ -18,7 +18,7 @@ Cached facts about the UI dependencies. Verify against the pinned versions only 
 
 - Use `MonitorFromWindow(None, MONITOR_DEFAULTTOPRIMARY)` for the primary monitor. A non-null window handle can resolve to that window's monitor instead.
 - `GetMonitorInfoW` fills `MONITORINFO.rcWork` once `cbSize` is set. Use `rcWork` for a bottom-right position that clears the taskbar.
-- At 150% DPI on 1920×1080 (`work.bottom = 1032`), the fixed `640×720` logical client Settings window scales to `984×1128` outer px; `center_window_in_work_area` clamps `top` to `work.top` so the title bar stays reachable, while the bottom footer can extend behind the taskbar.
+- At 150% DPI on 1920×1080 (`work.bottom = 1032`), the fixed `640×762` logical client Settings window scales to `984×1191` outer px; `center_window_in_work_area` clamps `top` to `work.top` so the title bar stays reachable, while the bottom footer can extend behind the taskbar.
 - Keep the combo box itself at its normal closed height; its `ComboLBox` popup owns the list height. On `CBN_DROPDOWN`, get the popup from `GetComboBoxInfo.hwndList`, use `CB_GETCOUNT` and `CB_GETITEMHEIGHT` to size it to at most 8 rows, set the dropped width with `CB_SETDROPPEDWIDTH`, then `InvalidateRect` the popup and combo. `CB_SETMINVISIBLE` is not reliable here. Verify the drop-down in a desktop session, since GUI placement is not covered by CI.
 
 ## Modeless dialogs
