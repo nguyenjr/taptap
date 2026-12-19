@@ -12,8 +12,8 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW,
     EndPaint, FillRect, GetStockObject, InvalidateRect, ScreenToClient, SelectObject, SetBkMode,
     SetTextColor, BLACK_BRUSH, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HBITMAP, HBRUSH, HDC, HFONT, PAINTSTRUCT, SRCCOPY,
-    TRANSPARENT,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HBITMAP, HBRUSH, HDC, HFONT, PAINTSTRUCT,
+    SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
     BeginBufferedPaint, BufferedPaintClear, BufferedPaintSetAlpha, CloseThemeData, DrawThemeTextEx,
@@ -27,12 +27,26 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Foreground color for Settings `Static` labels (`ID_WARNING` and standard
-/// labels), shared by owner-draw and `WM_CTLCOLORSTATIC`.
-pub(crate) fn static_text_color(ctrl_id: usize, palette: ThemePalette) -> (u8, u8, u8) {
+/// Foreground color for Settings `Static` labels (`ID_WARNING`,
+/// `ID_INTENSITY_LABEL`, and standard labels), shared by owner-draw and
+/// `WM_CTLCOLORSTATIC`.
+pub(crate) fn static_text_color(
+    ctrl_id: usize,
+    mode: ThemeMode,
+    palette: ThemePalette,
+) -> (u8, u8, u8) {
     match ctrl_id {
         ID_WARNING => palette.warning_fg,
+        ID_INTENSITY_LABEL => edit_text_color(mode, palette),
         _ => palette.text_fg,
+    }
+}
+
+/// Horizontal text alignment for Settings `Static` labels.
+pub(crate) fn static_text_align(ctrl_id: usize) -> DRAW_TEXT_FORMAT {
+    match ctrl_id {
+        ID_INTENSITY_LABEL => DT_RIGHT,
+        _ => DT_LEFT,
     }
 }
 
@@ -1183,11 +1197,15 @@ pub(super) unsafe fn draw_owner_static(dis: &DRAWITEMSTRUCT, state: &SettingsThe
         return;
     }
 
-    let fg = static_text_color(dis.CtlID as usize, state.palette);
+    let fg = static_text_color(dis.CtlID as usize, state.mode, state.palette);
     let outside_card = state.outside_card_statics.contains(&dis.hwndItem);
     let font = HFONT(SendMessageW(dis.hwndItem, WM_GETFONT, WPARAM(0), LPARAM(0)).0 as *mut _);
     let text = SettingsDialog::get_text(dis.hwndItem);
-    let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+    let flags = static_text_align(dis.CtlID as usize)
+        | DT_VCENTER
+        | DT_SINGLELINE
+        | DT_NOPREFIX
+        | DT_END_ELLIPSIS;
 
     if outside_card && state.mica_active {
         let mut buf_dc = HDC::default();

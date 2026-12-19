@@ -164,7 +164,7 @@ pub(crate) unsafe extern "system" fn settings_wnd_proc(
                 return LRESULT(state.card_brush.0 as isize);
             }
             if msg == WM_CTLCOLORSTATIC {
-                let fg = static_text_color(ctrl_id as usize, state.palette);
+                let fg = static_text_color(ctrl_id as usize, state.mode, state.palette);
                 SetTextColor(hdc, rgb_to_colorref(fg));
                 SetBkColor(hdc, rgb_to_colorref(state.palette.card_bg));
                 SetBkMode(hdc, TRANSPARENT);
@@ -2240,10 +2240,32 @@ mod tests {
 
     #[test]
     fn static_text_color_maps_warning_and_standard_labels() {
-        let light =
-            crate::theme::palette_for_mode(ThemeMode::Light, test_system_colors(), (0, 103, 192));
-        assert_eq!(static_text_color(ID_WARNING, light), light.warning_fg);
-        assert_eq!(static_text_color(0, light), light.text_fg);
+        let sys = test_system_colors();
+        let light = crate::theme::palette_for_mode(ThemeMode::Light, sys, (0, 103, 192));
+        let dark = crate::theme::palette_for_mode(ThemeMode::Dark, sys, (96, 205, 255));
+        let hc = crate::theme::palette_for_mode(ThemeMode::HighContrast, sys, (0, 0, 0));
+        assert_eq!(
+            static_text_color(ID_WARNING, ThemeMode::Light, light),
+            light.warning_fg
+        );
+        assert_eq!(static_text_color(0, ThemeMode::Light, light), light.text_fg);
+        assert_eq!(
+            static_text_color(ID_INTENSITY_LABEL, ThemeMode::Light, light),
+            edit_text_color(ThemeMode::Light, light)
+        );
+        assert_eq!(
+            static_text_color(ID_INTENSITY_LABEL, ThemeMode::Dark, dark),
+            edit_text_color(ThemeMode::Dark, dark)
+        );
+        assert_eq!(
+            static_text_color(ID_INTENSITY_LABEL, ThemeMode::HighContrast, hc),
+            edit_text_color(ThemeMode::HighContrast, hc)
+        );
+        assert_eq!(
+            static_text_align(ID_INTENSITY_LABEL),
+            windows::Win32::Graphics::Gdi::DT_RIGHT
+        );
+        assert_eq!(static_text_align(0), windows::Win32::Graphics::Gdi::DT_LEFT);
     }
 
     #[test]
