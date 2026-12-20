@@ -1411,4 +1411,78 @@ mod tests {
         assert!((dot_bounds.width() - 2.0 * 20.0 * 0.11).abs() < 0.5);
         assert!((dot_bounds.height() - 2.0 * 20.0 * 0.11).abs() < 0.5);
     }
+
+    fn visible_alpha_bounds(canvas: &[u8]) -> Option<(i32, i32, i32, i32)> {
+        let size = CANVAS_SIZE as i32;
+        let mut min_x = size;
+        let mut min_y = size;
+        let mut max_x = -1;
+        let mut max_y = -1;
+        for y in 0..size {
+            for x in 0..size {
+                let offset = (y as usize * CANVAS_SIZE as usize + x as usize) * 4;
+                if canvas[offset + 3] != 0 {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        (max_x >= min_x && max_y >= min_y).then_some((min_x, min_y, max_x, max_y))
+    }
+
+    #[test]
+    fn every_hand_style_matches_classic_resting_footprint() {
+        let mut dst = vec![0u8; (CANVAS_SIZE * CANVAS_SIZE * 4) as usize];
+        let mut classic_anim = TapAnimator::new();
+        classic_anim.render_bgra(&mut dst, 1.0, 1.0, HandStyle::CLASSIC);
+        let (cx0, cy0, cx1, cy1) = visible_alpha_bounds(classic_anim.canvas_data()).unwrap();
+        let classic_w = (cx1 - cx0 + 1) as f32;
+        let classic_h = (cy1 - cy0 + 1) as f32;
+
+        for index in 1..HAND_STYLES.len() {
+            let style = HandStyle::from_index(index as u8);
+            let mut animator = TapAnimator::new();
+            animator.render_bgra(&mut dst, 1.0, 1.0, style);
+            let (x0, y0, x1, y1) = visible_alpha_bounds(animator.canvas_data()).unwrap();
+            let w_ratio = (x1 - x0 + 1) as f32 / classic_w;
+            let h_ratio = (y1 - y0 + 1) as f32 / classic_h;
+            assert!(
+                (0.80..=1.25).contains(&w_ratio),
+                "hand style '{}' width ratio {w_ratio:.2} outside 0.80..=1.25",
+                style.binding().id
+            );
+            assert!(
+                (0.80..=1.25).contains(&h_ratio),
+                "hand style '{}' height ratio {h_ratio:.2} outside 0.80..=1.25",
+                style.binding().id
+            );
+        }
+    }
+
+    #[test]
+    fn impact_bursts_stay_within_canvas_at_max_heat() {
+        let mut dst = vec![0u8; (CANVAS_SIZE * CANVAS_SIZE * 4) as usize];
+        let max_edge = CANVAS_SIZE as i32 - 1;
+        // Comic and Winter keep their original HEAT_GROWTH=0.24 curve, which can
+        // graze the top edge (y=0) at max heat; guard the newer effects here.
+        for effect in [TapEffect::CONFETTI, TapEffect::SAKURA, TapEffect::RIPPLE] {
+            for _ in 0..3 {
+                let mut animator = TapAnimator::new();
+                animator.combo_heat = 12.0;
+                animator.tap(effect, ImpactIntensity::MEDIUM);
+                for _ in 0..10 {
+                    animator.step(0.032, 1.0);
+                    animator.render_bgra(&mut dst, 1.0, 1.0, HandStyle::CLASSIC);
+                    let (x0, y0, x1, y1) = visible_alpha_bounds(animator.canvas_data()).unwrap();
+                    assert!(
+                        x0 > 0 && y0 > 0 && x1 < max_edge && y1 < max_edge,
+                        "effect '{}' clipped canvas edge at max heat: ({x0}, {y0})..=({x1}, {y1})",
+                        effect.binding().id
+                    );
+                }
+            }
+        }
+    }
 }
