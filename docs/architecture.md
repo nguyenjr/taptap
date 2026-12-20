@@ -32,3 +32,10 @@
 - `SINGLE_INSTANCE_MUTEX` and `fn main` — startup, single instance, watchdog dispatch.
 
 The other regions moved out a step at a time: `settings_dialog.rs` (Settings window), `status_window.rs` (Presentation Mode pill), `tray.rs` (tray icon and menu), `render_loop.rs` (render thread and pacing) and `theme.rs` (theme detection and notifications).
+
+## Adding a Hand Style or Tap Effect
+
+- Append a row to `HAND_STYLES` (`src/hand_art.rs`) or `TAP_EFFECTS` (`src/tap_effect.rs`); never reorder existing rows.
+- Implement the matching `*_markup` / `*_silhouette` (keeping the fingertip anchored at `(90, 22)` inside `240×320` and matching **Classic**'s visual scale) or `draw_*_burst` branch in `src/physics_render.rs`.
+- Update `GLOSSARY.md`, `README.md` (including counts/prose such as `"All five effects"`), and this file in the same change.
+- For visual mockups, include **Classic** at 1:1 scale alongside candidate variations before writing Rust.
