@@ -77,12 +77,24 @@ The sound played when the Hand Taps.
 _Avoid_: Audio preset, sound effect
 
 **Hand Style**:
-The appearance variant of the Hand — Classic or Gingerbread.
+The appearance variant of the Hand — Classic, Gingerbread, Kitsune, Ceramic, or Foam Finger.
 _Avoid_: Skin, theme, costume
 
 **Gingerbread Hand**:
 A cookie-coloured Hand with white icing piping, icing-dot knuckles, and an icing-squiggle cuff.
 _Avoid_: Cookie hand, holiday hand
+
+**Kitsune**:
+A russet-orange fox-paw Hand with dark-brown dipped fingertips, a cream jagged wrist tuft, and a dark cuff.
+_Avoid_: Fox hand, fox paw
+
+**Ceramic**:
+A sleek robotic Hand with inset white and slate ceramic plates over a dark inner frame, a glowing aqua fingertip cap, and a segmented wrist collar.
+_Avoid_: Robot hand, mech hand
+
+**Foam Finger**:
+A stadium-red `#1` foam-hand variant with crisp white inner outlines, a tucked thumb, and stacked curled fingers.
+_Avoid_: Sports hand, number one hand
 
 **Hand Size**:
 How large the Hand appears, expressed as a percentage of its default size.

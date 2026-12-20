@@ -40,7 +40,7 @@ All five effects scatter in every direction, and Combo Heat grows their count, s
 - **Procedural audio** — five built-in click sounds (Wood Knock, Click, Bell, balloon-pop Pop, and Jingle Bell) generated in memory with no asset files. Combo heat raises pitch and intensity; volume runs from Off to 100%.
 - **Presentation Mode** — while the overlay is Active, suppresses left and right mouse clicks globally while keeping the animation and sound, so you can point at screen elements without activating them. Middle-click, the back/forward buttons, and scrolling are not suppressed. A status line at the bottom-right of the screen shows while Presentation Mode is suppressing clicks and names the exit hotkey.
 - **Customizable hand size** — presets (75%, 100%, 135%, 175%) plus 10% steps, clamped to 50–200%.
-- **Hand styles** — Classic and Gingerbread, with the same geometry and hotspot; the Gingerbread Hand is light brown with white icing piping and a squiggle cuff.
+- **Hand styles** — Classic, Gingerbread, Kitsune, Ceramic, and Foam Finger, with the same geometry and hotspot.
 - **Robust failsafes** — restores the system cursors on exit, crash, or emergency termination.
 - **Single-instance enforcement** — a global OS mutex guarantees only one instance runs.
 - **Per-monitor DPI scaling** — keeps the hand correctly sized on mixed-DPI displays.
@@ -69,7 +69,7 @@ Right-click the tray icon to:
 
 - Toggle Active and Presentation Mode.
 - Choose a hand size from the presets or the 10% increase/decrease items.
-- Choose a Hand Style: Classic or Gingerbread.
+- Choose a Hand Style: Classic, Gingerbread, Kitsune, Ceramic, or Foam Finger.
 - Choose a Tap Effect (Comic, Winter, Confetti, Sakura, or Ripple) and its Impact Intensity (Off, Low, Medium (Default), or High).
 - Choose a Click Sound: Wood Knock, Click, Bell, Pop, or Jingle Bell.
 - Choose a Volume: Off, Quiet (25%), 50%, 75%, or 100%. `Off` replaces the old Mute Audio item.
@@ -100,7 +100,7 @@ hotkey_scale_up=6:187
 hotkey_scale_down=6:189
 ```
 
-Missing or invalid values fall back to the defaults (`100`, `classic`, `comic`, `medium`, `wood`, `100`, and the default hotkeys); unknown keys are ignored. `hand_style` accepts `classic` or `gingerbread`; `tap_effect` accepts `comic`, `winter`, `confetti`, `sakura`, or `ripple`; `impact_intensity` accepts `off`, `low`, `medium`, or `high`; `sound` also accepts `jingle`. Set `volume=0` (or pick **Off** in the tray) for silence. Hotkey values are `<modifiers>:<virtual-key>` in decimal, where modifiers are Alt `1`, Control `2`, Shift `4` and Win `8` combined; the Settings window writes these for you.
+Missing or invalid values fall back to the defaults (`100`, `classic`, `comic`, `medium`, `wood`, `100`, and the default hotkeys); unknown keys are ignored. `hand_style` accepts `classic`, `gingerbread`, `kitsune`, `ceramic`, or `foam`; `tap_effect` accepts `comic`, `winter`, `confetti`, `sakura`, or `ripple`; `impact_intensity` accepts `off`, `low`, `medium`, or `high`; `sound` also accepts `jingle`. Set `volume=0` (or pick **Off** in the tray) for silence. Hotkey values are `<modifiers>:<virtual-key>` in decimal, where modifiers are Alt `1`, Control `2`, Shift `4` and Win `8` combined; the Settings window writes these for you.
 
 ### Troubleshooting
 
