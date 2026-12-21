@@ -367,7 +367,12 @@ fn run_render_thread(
 
             let (mx, my) = ctx.mouse_position();
             let changed = (mx, my) != last_position || last_snapshot != Some(snapshot);
-            let animating = snapshot.active && animator.is_animating();
+            let animating = snapshot.active
+                && if snapshot.show_hand {
+                    animator.is_animating()
+                } else {
+                    animator.has_bursts()
+                };
 
             // Topmost on input happens at once, even when the paint is paced;
             // otherwise it is re-asserted at most once per second while active.
@@ -455,7 +460,13 @@ fn run_render_thread(
             let dst_slice =
                 std::slice::from_raw_parts_mut(bits_ptr, (CANVAS_SIZE * CANVAS_SIZE * 4) as usize);
             let frame_start = Instant::now();
-            let dirty = animator.render_bgra(dst_slice, dpi_scale, user_scale, snapshot.hand_style);
+            let dirty = animator.render_bgra(
+                dst_slice,
+                dpi_scale,
+                user_scale,
+                snapshot.hand_style,
+                snapshot.show_hand,
+            );
 
             let wnd_size = SIZE {
                 cx: CANVAS_SIZE as i32,

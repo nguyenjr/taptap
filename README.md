@@ -39,12 +39,13 @@ All five effects scatter in every direction, and Combo Heat grows their count, s
 - **Tap effects** — Comic (tapered rays, staggered bursts, shockwave arcs), Winter (outlined six-arm snowflakes with chevron branches, centre dots, and a frost ring), Confetti (tumbling rectangles, triangles, and ribbons), Sakura (swaying cherry-blossom petals), or Ripple (concentric inked rings and splash droplets), with selectable Impact Intensity (`Off`, `Low`, `Medium` default, or `High`). Bursts scatter in every direction, and combo heat grows their count, size, travel distance, and colour.
 - **Procedural audio** — five built-in click sounds (Wood Knock, Click, Bell, balloon-pop Pop, and Jingle Bell) generated in memory with no asset files. Combo heat raises pitch and intensity; volume runs from Off to 100%.
 - **Presentation Mode** — while the overlay is Active, suppresses left and right mouse clicks globally while keeping the animation and sound, so you can point at screen elements without activating them. Middle-click, the back/forward buttons, and scrolling are not suppressed. A status line at the bottom-right of the screen shows while Presentation Mode is suppressing clicks and names the exit hotkey.
+- **Show Hand toggle** — keep the Hand visible, or switch it off to use the normal Windows System Cursor while still enjoying Impact effects and Click Sound.
 - **Customizable hand size** — presets (75%, 100%, 135%, 175%) plus 10% steps, clamped to 50–200%.
 - **Hand styles** — Classic, Gingerbread, Kitsune, Ceramic, and Foam Finger, with the same geometry and hotspot.
 - **Robust failsafes** — restores the system cursors on exit, crash, or emergency termination.
 - **Single-instance enforcement** — a global OS mutex guarantees only one instance runs.
 - **Per-monitor DPI scaling** — keeps the hand correctly sized on mixed-DPI displays.
-- **Persisted settings** — hand size, hand style, tap effect, impact intensity, click sound, and volume survive restarts.
+- **Persisted settings** — Show Hand, hand size, hand style, tap effect, impact intensity, click sound, and volume survive restarts.
 - **Settings window** — Windows 11-inspired four-card layout (**Hand**, **Tap Effect**, **Sound**, **Global Hotkeys**) with Light, Dark, and High Contrast Windows Themes, live system accent color, Windows 11 Mica backdrop (solid fallback on Windows 10), hover tooltips, and live previews.
 
 ---
@@ -55,8 +56,9 @@ These are the default bindings; each can be changed in the Settings window.
 
 | Global Hotkey | Action |
 | --- | --- |
-| `Ctrl + Shift + P` | Toggle the overlay Active / Inactive (restores the system cursor) |
-| `Ctrl + Shift + M` | Toggle Presentation Mode (blocks left and right clicks while keeping animation and sound) |
+| `Ctrl + Shift + M` | Toggle the overlay Active / Inactive (restores the system cursor) |
+| `Ctrl + Shift + P` | Toggle Presentation Mode (blocks left and right clicks while keeping animation and sound) |
+| `Ctrl + Shift + H` | Toggle Show Hand (keep the normal System Cursor visible while effects and sound stay active) |
 | `Ctrl + Shift + =` | Increase hand size by 10% |
 | `Ctrl + Shift + -` | Decrease hand size by 10% |
 | `Ctrl + Shift + Q` | Emergency quit and cursor restore |
@@ -67,7 +69,7 @@ These are the default bindings; each can be changed in the Settings window.
 
 Right-click the tray icon to:
 
-- Toggle Active and Presentation Mode.
+- Toggle Active, Presentation Mode, and Show Hand.
 - Choose a hand size from the presets or the 10% increase/decrease items.
 - Choose a Hand Style: Classic, Gingerbread, Kitsune, Ceramic, or Foam Finger.
 - Choose a Tap Effect (Comic, Winter, Confetti, Sakura, or Ripple) and its Impact Intensity (Off, Low, Medium (Default), or High).
@@ -84,23 +86,25 @@ Some windows run elevated (Task Manager, an administrator console). Windows does
 
 ## Settings
 
-Hand style, tap effect, impact intensity, hand size, click sound, and volume are saved to `%APPDATA%\taptap\settings.txt` (or `settings.txt` in the current directory if `APPDATA` is unset). The file uses simple `key=value` lines:
+Show Hand, hand style, tap effect, impact intensity, hand size, click sound, and volume are saved to `%APPDATA%\taptap\settings.txt` (or `settings.txt` in the current directory if `APPDATA` is unset). The file uses simple `key=value` lines:
 
 ```text
+show_hand=true
 scale_pct=100
 hand_style=classic
 tap_effect=comic
 impact_intensity=medium
 sound=wood
 volume=100
-hotkey_toggle_active=6:80
-hotkey_toggle_presentation=6:77
+hotkey_toggle_active=6:77
+hotkey_toggle_presentation=6:80
+hotkey_toggle_hand=6:72
 hotkey_quit=6:81
 hotkey_scale_up=6:187
 hotkey_scale_down=6:189
 ```
 
-Missing or invalid values fall back to the defaults (`100`, `classic`, `comic`, `medium`, `wood`, `100`, and the default hotkeys); unknown keys are ignored. `hand_style` accepts `classic`, `gingerbread`, `kitsune`, `ceramic`, or `foam`; `tap_effect` accepts `comic`, `winter`, `confetti`, `sakura`, or `ripple`; `impact_intensity` accepts `off`, `low`, `medium`, or `high`; `sound` also accepts `jingle`. Set `volume=0` (or pick **Off** in the tray) for silence. Hotkey values are `<modifiers>:<virtual-key>` in decimal, where modifiers are Alt `1`, Control `2`, Shift `4` and Win `8` combined; the Settings window writes these for you.
+Missing or invalid values fall back to the defaults (`true`, `100`, `classic`, `comic`, `medium`, `wood`, `100`, and the default hotkeys); unknown keys are ignored. `show_hand` accepts `true` or `false`; `hand_style` accepts `classic`, `gingerbread`, `kitsune`, `ceramic`, or `foam`; `tap_effect` accepts `comic`, `winter`, `confetti`, `sakura`, or `ripple`; `impact_intensity` accepts `off`, `low`, `medium`, or `high`; `sound` also accepts `jingle`. Set `volume=0` (or pick **Off** in the tray) for silence. Hotkey values are `<modifiers>:<virtual-key>` in decimal, where modifiers are Alt `1`, Control `2`, Shift `4` and Win `8` combined; the Settings window writes these for you.
 
 ### Troubleshooting
 

@@ -5,7 +5,7 @@ TapTap replaces the Windows pointer with an animated hand. This glossary names t
 ## Language
 
 **Overlay State**:
-The current combination of Active, Presentation Mode, Hand Style, Hand Size, Tap Effect, Impact Intensity, Click Sound, Volume and Global Hotkeys that governs how the Overlay behaves.
+The current combination of Active, Presentation Mode, Show Hand, Hand Style, Hand Size, Tap Effect, Impact Intensity, Click Sound, Volume and Global Hotkeys that governs how the Overlay behaves.
 _Avoid_: AppState, runtime state, settings snapshot
 
 **Global Hotkeys**:
@@ -13,7 +13,7 @@ The keyboard combinations that control the Overlay, editable in the Settings win
 _Avoid_: shortcuts, keybindings, bindings
 
 **Overlay**:
-A transparent, click-through layer that shows the Hand above other applications.
+A transparent, click-through layer that shows the Hand and/or Impact above other applications.
 _Avoid_: Window, canvas, layer
 
 **Hand**:
@@ -25,19 +25,23 @@ The pointer provided by Windows that the Overlay replaces.
 _Avoid_: Native cursor, OS cursor, real cursor
 
 **Active**:
-The state where the Overlay shows the Hand and the System Cursor is hidden.
+The state where TapTap listens for clicks and presents the Overlay and/or Click Sound. While Active, the System Cursor is hidden only when Show Hand is on.
 _Avoid_: Enabled, on, running
 
+**Show Hand**:
+Whether the Hand replaces the System Cursor while Active. When off, the normal System Cursor remains visible while Impact and Click Sound continue to work.
+_Avoid_: Cursor mode, handless mode, hide cursor
+
 **Presentation Mode**:
-The state where left and right mouse clicks are suppressed while the Hand keeps animating and playing sounds, so you can point at things without activating them. Middle-click, the back/forward buttons, and scrolling still work. Applies only while Active.
+The state where left and right mouse clicks are suppressed while TapTap keeps drawing the Hand/Impact and playing Click Sound, so you can point at things without activating them. Middle-click, the back/forward buttons, and scrolling still work. Applies only while Active.
 _Avoid_: Click-blocking mode, pointing mode
 
 **Tap**:
-The Hand's animated strike in response to a click.
+TapTap's animated response to a click (moving the Hand when Show Hand is on, drawing an Impact, and playing a Click Sound).
 _Avoid_: Click, strike, hit, poke
 
 **Combo Heat**:
-The buildup from rapid Taps that makes the Hand's animation and sound more intense.
+The buildup from rapid Taps that makes the Hand's animation, Impact, and Click Sound more intense.
 _Avoid_: Heat, combo meter, streak
 
 **Impact**:
@@ -73,7 +77,7 @@ A Tap Effect that expands concentric inked rings with small splash droplets.
 _Avoid_: Waves, water rings
 
 **Click Sound**:
-The sound played when the Hand Taps.
+The sound played on a Tap.
 _Avoid_: Audio preset, sound effect
 
 **Hand Style**:

@@ -272,9 +272,9 @@ fn fold_capture_modifier(mods: &mut Modifiers, key: CaptureKey) -> Option<String
     }
     let prefix = format_modifiers(*mods);
     Some(if prefix.is_empty() {
-        "Press a keyâ€¦".to_string()
+        "Press a key\u{2026}".to_string()
     } else {
-        format!("{prefix}â€¦")
+        format!("{prefix}\u{2026}")
     })
 }
 
@@ -282,6 +282,7 @@ fn fold_capture_modifier(mods: &mut Modifiers, key: CaptureKey) -> Option<String
 pub(crate) enum SettingsIntent {
     Close,
     RestoreDefaults,
+    ToggleShowHand,
     ResizeDropdown(usize),
     ReadControls,
     CommitEdit(usize),
@@ -303,6 +304,9 @@ pub(crate) fn settings_intent(id: usize, notification: usize) -> SettingsIntent 
         ID_CLOSE if notification == BN_CLICKED as usize => SettingsIntent::Close,
         ID_RESTORE_DEFAULTS if notification == BN_CLICKED as usize => {
             SettingsIntent::RestoreDefaults
+        }
+        ID_SHOW_HAND_TOGGLE if notification == BN_CLICKED as usize => {
+            SettingsIntent::ToggleShowHand
         }
         ID_STYLE_COMBO | ID_SOUND_COMBO | ID_EFFECT_COMBO
             if notification == CBN_DROPDOWN as usize =>
@@ -338,6 +342,7 @@ struct SettingsControl {
 pub(crate) struct SettingsDialog {
     hwnd: HWND,
     draft: Settings,
+    show_hand_toggle: HWND,
     style_combo: HWND,
     sound_combo: HWND,
     effect_combo: HWND,
@@ -415,6 +420,7 @@ impl SettingsDialog {
             let mut controls = Vec::new();
             let mut child_hwnds = Vec::new();
             let mut tab_order = Vec::new();
+            let mut show_hand_toggle = HWND::default();
             let mut style_combo = HWND::default();
             let mut sound_combo = HWND::default();
             let mut effect_combo = HWND::default();
@@ -484,6 +490,7 @@ impl SettingsDialog {
                     tab_order.push(control);
                 }
                 match spec.id {
+                    ID_SHOW_HAND_TOGGLE => show_hand_toggle = control,
                     ID_STYLE_COMBO => style_combo = control,
                     ID_SOUND_COMBO => sound_combo = control,
                     ID_EFFECT_COMBO => effect_combo = control,
@@ -555,6 +562,7 @@ impl SettingsDialog {
                 control_brush: initial_control_brush,
                 mica_active: false,
                 dpi,
+                show_hand: original.show_hand,
                 interaction: ButtonInteractionState::default(),
                 outside_card_statics,
                 card_surface: None,
@@ -601,6 +609,7 @@ impl SettingsDialog {
             let mut dialog = Self {
                 hwnd,
                 draft: original,
+                show_hand_toggle,
                 style_combo,
                 sound_combo,
                 effect_combo,
@@ -724,7 +733,7 @@ impl SettingsDialog {
         self.capture_mods = Modifiers::default();
         HOTKEY_CAPTURE_ACTIVE.store(true, Ordering::SeqCst);
         self.set_capturing_visual(Some(hwnd));
-        Self::set_text(hwnd, "Press a keyâ€¦");
+        Self::set_text(hwnd, "Press a key\u{2026}");
     }
 
     pub(crate) fn cancel_capture(&mut self) {
@@ -891,7 +900,18 @@ impl SettingsDialog {
         }
     }
 
+    fn sync_show_hand_toggle(&self) {
+        unsafe {
+            let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut SettingsThemeState;
+            if !ptr.is_null() {
+                (*ptr).show_hand = self.draft.show_hand;
+            }
+            let _ = InvalidateRect(self.show_hand_toggle, None, false);
+        }
+    }
+
     pub(crate) fn sync_controls(&mut self) {
+        self.sync_show_hand_toggle();
         unsafe {
             SendMessageW(
                 self.size_slider,
@@ -1142,6 +1162,11 @@ impl SettingsDialog {
                 SettingsIntent::RestoreDefaults => {
                     return SettingsMessage::Event(self.restore_defaults());
                 }
+                SettingsIntent::ToggleShowHand => {
+                    self.draft.show_hand = !self.draft.show_hand;
+                    self.sync_show_hand_toggle();
+                    return SettingsMessage::Event(Event::SettingsChanged(self.draft));
+                }
                 SettingsIntent::ResizeDropdown(id) => {
                     let combo = match id {
                         ID_STYLE_COMBO => self.style_combo,
@@ -1270,7 +1295,10 @@ impl SettingsDialog {
             }
             if vk == VK_RETURN.0 as u32 {
                 let id = unsafe { GetDlgCtrlID(raw.hwnd) } as usize;
-                if id == ID_CLOSE || id == ID_RESTORE_DEFAULTS || self.hotkey_control(id).is_some()
+                if id == ID_CLOSE
+                    || id == ID_RESTORE_DEFAULTS
+                    || id == ID_SHOW_HAND_TOGGLE
+                    || self.hotkey_control(id).is_some()
                 {
                     unsafe {
                         SendMessageW(raw.hwnd, BM_CLICK, WPARAM(0), LPARAM(0));
@@ -1426,6 +1454,14 @@ mod tests {
     #[test]
     pub(crate) fn settings_buttons_act_only_on_clicks() {
         assert_eq!(
+            settings_intent(ID_SHOW_HAND_TOGGLE, BN_CLICKED as usize),
+            SettingsIntent::ToggleShowHand
+        );
+        assert_eq!(
+            settings_intent(ID_SHOW_HAND_TOGGLE, BN_SETFOCUS as usize),
+            SettingsIntent::Ignore
+        );
+        assert_eq!(
             settings_intent(ID_CLOSE, BN_CLICKED as usize),
             SettingsIntent::Close
         );
@@ -1522,26 +1558,26 @@ mod tests {
         let mut mods = Modifiers::default();
         assert_eq!(
             fold_capture_modifier(&mut mods, CaptureKey::Down(0x11)),
-            Some("Ctrl+â€¦".to_string())
+            Some("Ctrl+\u{2026}".to_string())
         );
         assert_eq!(
             fold_capture_modifier(&mut mods, CaptureKey::Down(0x10)),
-            Some("Ctrl+Shift+â€¦".to_string())
+            Some("Ctrl+Shift+\u{2026}".to_string())
         );
         // Auto-repeat of a held modifier changes nothing.
         assert_eq!(
             fold_capture_modifier(&mut mods, CaptureKey::Down(0x11)),
-            Some("Ctrl+Shift+â€¦".to_string())
+            Some("Ctrl+Shift+\u{2026}".to_string())
         );
         // Releasing a modifier drops it from the set and from the label.
         assert_eq!(
             fold_capture_modifier(&mut mods, CaptureKey::Up(0x10)),
-            Some("Ctrl+â€¦".to_string())
+            Some("Ctrl+\u{2026}".to_string())
         );
         assert_eq!(mods, Modifiers::from_bits(MOD_CONTROL));
         assert_eq!(
             fold_capture_modifier(&mut mods, CaptureKey::Up(0x11)),
-            Some("Press a keyâ€¦".to_string())
+            Some("Press a key\u{2026}".to_string())
         );
         assert!(mods.is_empty());
         // A non-modifier key is the capture's final key, not a modifier change.
@@ -1560,6 +1596,7 @@ mod tests {
         let mut dialog = SettingsDialog {
             hwnd: HWND::default(),
             draft: Settings::default(),
+            show_hand_toggle: HWND::default(),
             style_combo: HWND::default(),
             sound_combo: HWND::default(),
             effect_combo: HWND::default(),
@@ -1931,13 +1968,13 @@ mod tests {
     }
 
     #[test]
-    fn card_sections_define_four_non_overlapping_sections_within_640x762() {
+    fn card_sections_define_four_non_overlapping_sections_within_640x846() {
         assert_eq!(SETTINGS_CLIENT_WIDTH, 640);
-        assert_eq!(SETTINGS_CLIENT_HEIGHT, 762);
+        assert_eq!(SETTINGS_CLIENT_HEIGHT, 846);
         assert_eq!(CARD_SECTIONS.len(), 4);
 
         let expected = [
-            ("Hand", 2usize),
+            ("Hand", 3usize),
             ("Tap Effect", 2),
             ("Sound", 2),
             ("Global Hotkeys", HOTKEYS_REGISTRY.len()),
@@ -2101,6 +2138,7 @@ mod tests {
         assert_eq!(
             tab_ids,
             vec![
+                ID_SHOW_HAND_TOGGLE,
                 ID_STYLE_COMBO,
                 ID_SIZE_SLIDER,
                 ID_SIZE_LABEL,
@@ -2114,6 +2152,7 @@ mod tests {
                 ID_HOTKEY_BASE + 2,
                 ID_HOTKEY_BASE + 3,
                 ID_HOTKEY_BASE + 4,
+                ID_HOTKEY_BASE + 5,
                 ID_RESTORE_DEFAULTS,
                 ID_CLOSE,
             ]
@@ -2401,8 +2440,8 @@ mod tests {
         assert_eq!(split_keycap_tokens("+"), vec!["+"]);
         assert_eq!(split_keycap_tokens("F12"), vec!["F12"]);
         assert_eq!(
-            split_keycap_tokens("Press a keyâ€¦"),
-            vec!["Press a keyâ€¦"]
+            split_keycap_tokens("Press a key\u{2026}"),
+            vec!["Press a key\u{2026}"]
         );
         assert!(split_keycap_tokens("").is_empty());
     }
@@ -2912,6 +2951,7 @@ mod tests {
         let mut dialog = SettingsDialog {
             hwnd: HWND::default(),
             draft: Settings::default(),
+            show_hand_toggle: HWND::default(),
             style_combo: HWND::default(),
             sound_combo: HWND::default(),
             effect_combo: HWND::default(),

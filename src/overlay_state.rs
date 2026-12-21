@@ -9,6 +9,7 @@ use std::sync::Mutex;
 pub struct OverlayStateSnapshot {
     pub active: bool,
     pub presentation: bool,
+    pub show_hand: bool,
     pub scale_pct: u32,
     pub hand_style: HandStyle,
     pub tap_effect: TapEffect,
@@ -24,6 +25,7 @@ impl Default for OverlayStateSnapshot {
         Self {
             active: true,
             presentation: false,
+            show_hand: settings.show_hand,
             scale_pct: settings.scale_pct,
             hand_style: settings.hand_style,
             tap_effect: settings.tap_effect,
@@ -45,6 +47,7 @@ impl OverlayStateSnapshot {
 pub enum Command {
     ToggleActive,
     TogglePresentation,
+    ToggleHand,
     ScaleUp,
     ScaleDown,
     SetScale(u32),
@@ -152,6 +155,7 @@ impl OverlayState {
     pub fn settings(&self) -> Settings {
         let snapshot = self.snapshot();
         Settings {
+            show_hand: snapshot.show_hand,
             scale_pct: snapshot.scale_pct,
             hand_style: snapshot.hand_style,
             tap_effect: snapshot.tap_effect,
@@ -170,6 +174,7 @@ impl OverlayState {
         match command {
             Command::ToggleActive => state.active = !state.active,
             Command::TogglePresentation => state.presentation = !state.presentation,
+            Command::ToggleHand => state.show_hand = !state.show_hand,
             Command::ScaleUp | Command::ScaleDown => {
                 let delta = if matches!(command, Command::ScaleUp) {
                     10
@@ -185,6 +190,7 @@ impl OverlayState {
             Command::SetSound(preset) => state.sound = preset,
             Command::SetVolume(volume) => state.volume = volume.clamp(0, 100),
             Command::SettingsLoaded(settings) => {
+                state.show_hand = settings.show_hand;
                 state.scale_pct = settings.scale_pct.clamp(50, 200);
                 state.hand_style = settings.hand_style;
                 state.tap_effect = settings.tap_effect;
@@ -414,6 +420,17 @@ mod tests {
             apply(&[Command::SetTapEffect(TapEffect::from_index(9))]).tap_effect,
             TapEffect::COMIC
         );
+    }
+
+    #[test]
+    fn toggle_hand_flips_show_hand_and_saves_in_settings() {
+        let state = OverlayState::new();
+        assert!(state.snapshot().show_hand);
+        state.apply(Command::ToggleHand);
+        assert!(!state.snapshot().show_hand);
+        assert!(!state.settings().show_hand);
+        state.apply(Command::ToggleHand);
+        assert!(state.snapshot().show_hand);
     }
 
     #[test]

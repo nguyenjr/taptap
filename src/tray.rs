@@ -71,6 +71,13 @@ fn menu_bindings() -> Vec<MenuBinding> {
             group: MenuGroup::Root,
         },
         MenuBinding {
+            id: "show-hand",
+            label: None,
+            hotkey: Some(Hotkey::ToggleHand),
+            action: MenuAction::ToggleHand,
+            group: MenuGroup::Root,
+        },
+        MenuBinding {
             id: "size-up",
             label: None,
             hotkey: Some(Hotkey::ScaleUp),
@@ -215,6 +222,7 @@ fn initially_checked(action: MenuAction, state: OverlayStateSnapshot) -> bool {
     match action {
         MenuAction::ToggleActive => state.active,
         MenuAction::TogglePresentation => state.presentation,
+        MenuAction::ToggleHand => state.show_hand,
         MenuAction::SetScale(pct) => pct == state.scale_pct,
         MenuAction::SetHand(style) => style == state.hand_style,
         MenuAction::SetTapEffect(effect) => effect == state.tap_effect,
@@ -271,6 +279,7 @@ pub(crate) struct TrayControls {
     _tray: tray_icon::TrayIcon,
     item_active: CheckMenuItem,
     item_pres: CheckMenuItem,
+    item_show_hand: CheckMenuItem,
     hotkey_items: Vec<(Hotkey, TrayHotkeyItem)>,
     size_items: Vec<(u32, CheckMenuItem)>,
     hand_items: Vec<(HandStyle, CheckMenuItem)>,
@@ -284,6 +293,7 @@ impl TrayControls {
     pub(crate) fn sync_all(&self, snapshot: OverlayStateSnapshot) {
         self.item_active.set_checked(snapshot.active);
         self.item_pres.set_checked(snapshot.presentation);
+        self.item_show_hand.set_checked(snapshot.show_hand);
         for (pct, item) in &self.size_items {
             item.set_checked(*pct == snapshot.scale_pct);
         }
@@ -313,8 +323,10 @@ pub(crate) fn create_tray_icon() -> TrayControls {
     let bindings = menu_bindings();
     let item_active = check_item(MenuAction::ToggleActive);
     let item_pres = check_item(MenuAction::TogglePresentation);
+    let item_show_hand = check_item(MenuAction::ToggleHand);
     let _ = menu.append(&item_active);
     let _ = menu.append(&item_pres);
+    let _ = menu.append(&item_show_hand);
     let _ = menu.append(&PredefinedMenuItem::separator());
 
     let size_submenu = Submenu::new("Hand Size", true);
@@ -410,6 +422,10 @@ pub(crate) fn create_tray_icon() -> TrayControls {
             Hotkey::TogglePresentation,
             TrayHotkeyItem::Check(item_pres.clone()),
         ),
+        (
+            Hotkey::ToggleHand,
+            TrayHotkeyItem::Check(item_show_hand.clone()),
+        ),
         (Hotkey::ScaleUp, TrayHotkeyItem::Plain(item_size_up.clone())),
         (
             Hotkey::ScaleDown,
@@ -451,6 +467,7 @@ pub(crate) fn create_tray_icon() -> TrayControls {
         _tray: tray,
         item_active,
         item_pres,
+        item_show_hand,
         hotkey_items,
         size_items,
         hand_items,
@@ -581,6 +598,14 @@ mod tests {
         assert!(!initially_checked(MenuAction::SetVolume(100), custom));
         assert!(initially_checked(MenuAction::ToggleActive, custom));
         assert!(initially_checked(MenuAction::TogglePresentation, custom));
+        assert!(initially_checked(MenuAction::ToggleHand, custom));
+        assert!(!initially_checked(
+            MenuAction::ToggleHand,
+            OverlayStateSnapshot {
+                show_hand: false,
+                ..custom
+            }
+        ));
         assert!(!initially_checked(MenuAction::ScaleUp, custom));
         assert!(!initially_checked(MenuAction::OpenSettings, custom));
         assert!(!initially_checked(MenuAction::Quit, custom));
@@ -599,6 +624,7 @@ mod tests {
         let defaults = Settings::default();
         let expected = vec![
             "active",
+            "show-hand",
             menu_bindings()
                 .iter()
                 .find(|binding| binding.action == MenuAction::SetScale(defaults.scale_pct))

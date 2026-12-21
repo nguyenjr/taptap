@@ -40,7 +40,6 @@ impl App {
             Event::Start => {
                 platform.emit(Effect::LoadSettings);
                 platform.emit(Effect::InstallMouseHook);
-                platform.emit(Effect::HideSystemCursors);
                 platform.emit(Effect::StartRenderThread);
                 if cfg!(debug_assertions) && std::env::var_os("TAPTAP_OPEN_SETTINGS").is_some() {
                     platform.emit(Effect::OpenSettings);
@@ -50,6 +49,7 @@ impl App {
                 let command = match hotkey {
                     Hotkey::ToggleActive => Command::ToggleActive,
                     Hotkey::TogglePresentation => Command::TogglePresentation,
+                    Hotkey::ToggleHand => Command::ToggleHand,
                     Hotkey::ScaleUp => Command::ScaleUp,
                     Hotkey::ScaleDown => Command::ScaleDown,
                     Hotkey::Quit => Command::Quit,
@@ -60,6 +60,7 @@ impl App {
                 let command = match action {
                     MenuAction::ToggleActive => Command::ToggleActive,
                     MenuAction::TogglePresentation => Command::TogglePresentation,
+                    MenuAction::ToggleHand => Command::ToggleHand,
                     MenuAction::ScaleUp => Command::ScaleUp,
                     MenuAction::ScaleDown => Command::ScaleDown,
                     MenuAction::SetScale(pct) => Command::SetScale(pct),
@@ -98,6 +99,7 @@ impl App {
             Event::OpenSettings => platform.emit(Effect::OpenSettings),
             Event::SettingsLoadFailed(message) => {
                 platform.emit(Effect::RegisterHotkeys(HotkeyMap::default()));
+                platform.emit(Effect::StateChanged);
                 self.report_failure(message, platform);
             }
             Event::SettingsSaveFailed(message) => {
@@ -173,7 +175,8 @@ impl App {
 
         let persists = matches!(
             command,
-            Command::ScaleUp
+            Command::ToggleHand
+                | Command::ScaleUp
                 | Command::ScaleDown
                 | Command::SetScale(_)
                 | Command::SetHand(_)
@@ -228,7 +231,6 @@ mod tests {
             vec![
                 Effect::LoadSettings,
                 Effect::InstallMouseHook,
-                Effect::HideSystemCursors,
                 Effect::StartRenderThread,
                 Effect::StopRenderThread,
                 Effect::RemoveMouseHook,
@@ -371,6 +373,7 @@ mod tests {
             platform.effects,
             vec![
                 Effect::RegisterHotkeys(HotkeyMap::default()),
+                Effect::StateChanged,
                 Effect::Notify {
                     kind: NotifyKind::Failure,
                     text: "bad file".to_string()
@@ -416,6 +419,25 @@ mod tests {
         assert_eq!(app.state().scale_pct, 200);
         app.handle(Event::Menu(MenuAction::SetScale(135)), &mut platform);
         assert_eq!(app.state().scale_pct, 135);
+    }
+
+    #[test]
+    fn show_hand_toggles_from_both_sources_and_saves() {
+        let mut platform = FakePlatform::new(vec![]);
+        let mut app = App::new(Arc::new(OverlayState::new()));
+        app.handle(Event::Hotkey(Hotkey::ToggleHand), &mut platform);
+        assert!(!app.state().show_hand);
+        assert!(platform.effects.contains(&Effect::SaveSettings(Settings {
+            show_hand: false,
+            ..Default::default()
+        })));
+        platform.effects.clear();
+        app.handle(Event::Menu(MenuAction::ToggleHand), &mut platform);
+        assert!(app.state().show_hand);
+        assert!(platform.effects.contains(&Effect::SaveSettings(Settings {
+            show_hand: true,
+            ..Default::default()
+        })));
     }
 
     #[test]
@@ -545,6 +567,7 @@ mod tests {
                     text: "Save failed.".to_string()
                 },
                 Effect::RegisterHotkeys(HotkeyMap::default()),
+                Effect::StateChanged,
                 Effect::Notify {
                     kind: NotifyKind::Failure,
                     text: "A different failure.".to_string()

@@ -192,16 +192,17 @@ pub(super) const TBM_GETPOS: u32 = 1024;
 /// `GLOSSARY.md`.
 pub(crate) fn control_tooltip_text(id: usize) -> Option<&'static str> {
     match id {
+        ID_SHOW_HAND_TOGGLE => Some("Show the Hand instead of the System Cursor while Active."),
         ID_STYLE_COMBO => Some("Choose the Hand appearance shown by the Overlay."),
-        ID_SIZE_SLIDER => Some("Adjust how large the Hand appears (50%â€“200%)."),
-        ID_SIZE_LABEL => Some("Type a Hand Size percentage (50%â€“200%) and press Enter."),
+        ID_SIZE_SLIDER => Some("Adjust how large the Hand appears (50%\u{2013}200%)."),
+        ID_SIZE_LABEL => Some("Type a Hand Size percentage (50%\u{2013}200%) and press Enter."),
         ID_EFFECT_COMBO => {
             Some("Choose the Impact visual drawn around the fingertip during a Tap.")
         }
         ID_INTENSITY_SLIDER => Some("Adjust Impact Intensity: Off, Low, Medium, or High."),
         ID_SOUND_COMBO => Some("Choose the sound played when the Hand Taps."),
-        ID_VOLUME_SLIDER => Some("Adjust Click Sound loudness (0%â€“100%)."),
-        ID_VOLUME_LABEL => Some("Type a Volume percentage (0%â€“100%) and press Enter."),
+        ID_VOLUME_SLIDER => Some("Adjust Click Sound loudness (0%\u{2013}100%)."),
+        ID_VOLUME_LABEL => Some("Type a Volume percentage (0%\u{2013}100%) and press Enter."),
         ID_RESTORE_DEFAULTS => Some("Reset all settings and Global Hotkeys to their defaults."),
         ID_CLOSE => Some("Save changes and close Settings."),
         _ if hotkey_index(id).is_some() => Some("Click a Global Hotkey to change it."),
@@ -259,7 +260,7 @@ pub(crate) fn center_window_in_work_area(
 }
 
 pub(crate) const SETTINGS_CLIENT_WIDTH: i32 = 640;
-pub(crate) const SETTINGS_CLIENT_HEIGHT: i32 = 762;
+pub(crate) const SETTINGS_CLIENT_HEIGHT: i32 = 846;
 pub(crate) const CARD_CORNER_RADIUS: i32 = 8;
 pub(crate) const CARD_ROW_HEIGHT: i32 = 42;
 const CARD_X: i32 = 24;
@@ -330,10 +331,10 @@ impl CardSectionLayout {
 }
 
 pub(crate) const CARD_SECTIONS: [CardSectionLayout; 4] = [
-    CardSectionLayout::new("Hand", 60, 84, 2),
-    CardSectionLayout::new("Tap Effect", 180, 204, 2),
-    CardSectionLayout::new("Sound", 300, 324, 2),
-    CardSectionLayout::new("Global Hotkeys", 420, 444, HOTKEYS_REGISTRY.len()),
+    CardSectionLayout::new("Hand", 60, 84, 3),
+    CardSectionLayout::new("Tap Effect", 222, 246, 2),
+    CardSectionLayout::new("Sound", 342, 366, 2),
+    CardSectionLayout::new("Global Hotkeys", 462, 486, HOTKEYS_REGISTRY.len()),
 ];
 
 pub(crate) const ID_CLOSE: usize = 2001;
@@ -341,6 +342,7 @@ pub(crate) const ID_RESTORE_DEFAULTS: usize = 2004;
 pub(crate) const ID_STYLE_COMBO: usize = 2100;
 pub(crate) const ID_SOUND_COMBO: usize = 2101;
 pub(crate) const ID_EFFECT_COMBO: usize = 2102;
+pub(crate) const ID_SHOW_HAND_TOGGLE: usize = 2200;
 pub(crate) const ID_HOTKEY_BASE: usize = 2300;
 pub(crate) const ID_SIZE_SLIDER: usize = 2401;
 pub(crate) const ID_VOLUME_SLIDER: usize = 2402;
@@ -436,6 +438,10 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
     const EDIT_W: i32 = 54;
     const EDIT_H: i32 = 26;
     const EDIT_OFFSET_Y: i32 = 8;
+    const TOGGLE_X: i32 = 552;
+    const TOGGLE_W: i32 = 48;
+    const TOGGLE_H: i32 = 22;
+    const TOGGLE_OFFSET_Y: i32 = 10;
 
     let edit_style = (ES_MULTILINE | ES_RIGHT | ES_AUTOHSCROLL) as u32;
     let combo_style = (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32;
@@ -465,7 +471,30 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
         0,
         FontRole::Section,
     );
-    let style_row = hand.row_top(0);
+    let show_hand_row = hand.row_top(0);
+    push(
+        ControlKind::Static,
+        "Show Hand",
+        SS_OWNERDRAW,
+        LABEL_X,
+        show_hand_row + LABEL_OFFSET_Y,
+        LABEL_W,
+        LABEL_H,
+        0,
+        FontRole::Body,
+    );
+    push(
+        ControlKind::Button,
+        "",
+        BS_OWNERDRAW as u32,
+        TOGGLE_X,
+        show_hand_row + TOGGLE_OFFSET_Y,
+        TOGGLE_W,
+        TOGGLE_H,
+        ID_SHOW_HAND_TOGGLE,
+        FontRole::Body,
+    );
+    let style_row = hand.row_top(1);
     push(
         ControlKind::Static,
         "Hand Style",
@@ -488,7 +517,7 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
         ID_STYLE_COMBO,
         FontRole::Body,
     );
-    let size_row = hand.row_top(1);
+    let size_row = hand.row_top(2);
     push(
         ControlKind::Static,
         "Hand Size",
@@ -710,7 +739,7 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
         "",
         SS_OWNERDRAW,
         HEADER_X,
-        668,
+        752,
         HEADER_WIDTH,
         22,
         ID_WARNING,
@@ -721,7 +750,7 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
         "Restore defaults",
         BS_OWNERDRAW as u32,
         CARD_X,
-        714,
+        798,
         136,
         32,
         ID_RESTORE_DEFAULTS,
@@ -732,7 +761,7 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
         "Close",
         BS_OWNERDRAW as u32,
         520,
-        714,
+        798,
         96,
         32,
         ID_CLOSE,

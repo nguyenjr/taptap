@@ -8,6 +8,7 @@ use crate::tap_effect::{ImpactIntensity, TapEffect};
 pub enum Hotkey {
     ToggleActive,
     TogglePresentation,
+    ToggleHand,
     ScaleUp,
     ScaleDown,
     Quit,
@@ -48,7 +49,7 @@ pub const HOTKEYS_REGISTRY: &[HotkeyBinding] = &[
         file_key: "hotkey_toggle_active",
         label: "Active ({})",
         menu_label: "Active ({})",
-        default: HotkeySpec::new(MOD_CONTROL | MOD_SHIFT, 0x50),
+        default: HotkeySpec::new(MOD_CONTROL | MOD_SHIFT, 0x4D),
     },
     HotkeyBinding {
         hotkey: Hotkey::TogglePresentation,
@@ -56,7 +57,15 @@ pub const HOTKEYS_REGISTRY: &[HotkeyBinding] = &[
         file_key: "hotkey_toggle_presentation",
         label: "Presentation Mode ({})",
         menu_label: "Presentation Mode ({})",
-        default: HotkeySpec::new(MOD_CONTROL | MOD_SHIFT, 0x4D),
+        default: HotkeySpec::new(MOD_CONTROL | MOD_SHIFT, 0x50),
+    },
+    HotkeyBinding {
+        hotkey: Hotkey::ToggleHand,
+        id: 6,
+        file_key: "hotkey_toggle_hand",
+        label: "Show Hand ({})",
+        menu_label: "Show Hand ({})",
+        default: HotkeySpec::new(MOD_CONTROL | MOD_SHIFT, 0x48),
     },
     HotkeyBinding {
         hotkey: Hotkey::Quit,
@@ -131,6 +140,7 @@ pub(crate) fn hotkey_from_id(id: i32) -> Option<Hotkey> {
 pub enum MenuAction {
     ToggleActive,
     TogglePresentation,
+    ToggleHand,
     ScaleUp,
     ScaleDown,
     SetScale(u32),
@@ -174,7 +184,6 @@ pub enum Effect {
     RemoveMouseHook,
     StartRenderThread,
     StopRenderThread,
-    HideSystemCursors,
     RestoreSystemCursors,
     StateChanged,
     /// The Overlay State changed while a control previews a value (e.g. a
