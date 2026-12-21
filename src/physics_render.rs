@@ -20,6 +20,10 @@ const SVG_TIP_X: f32 = 90.0;
 const SVG_TIP_Y: f32 = 22.0;
 const BASE_ANGLE_DEG: f32 = -22.0;
 const BASE_HAND_SCALE: f32 = 0.45;
+const COMBO_HEAT_GAIN: f32 = 1.35;
+const COMBO_HEAT_MAX: f32 = 12.0;
+const COMBO_HEAT_HOLD_SECS: f32 = 0.14;
+const COMBO_HEAT_DECAY_RATE: f32 = 1.8;
 
 fn hand_svg(style: HandStyle) -> String {
     let binding = style.binding();
@@ -244,6 +248,7 @@ pub struct TapAnimator {
     tilt_spring: Spring,
     scale_spring: Spring,
     pub combo_heat: f32,
+    combo_heat_hold_secs: f32,
     bursts: Vec<ImpactBurst>,
 }
 
@@ -270,12 +275,14 @@ impl TapAnimator {
             tilt_spring: Spring::new(0.0, 380.0, 12.0),
             scale_spring: Spring::new(BASE_HAND_SCALE, 300.0, 11.0),
             combo_heat: 0.0,
+            combo_heat_hold_secs: 0.0,
             bursts: Vec::with_capacity(16),
         }
     }
 
     pub fn tap(&mut self, effect: TapEffect, intensity: ImpactIntensity) {
-        self.combo_heat = (self.combo_heat + 1.2).min(12.0);
+        self.combo_heat = (self.combo_heat + COMBO_HEAT_GAIN).min(COMBO_HEAT_MAX);
+        self.combo_heat_hold_secs = COMBO_HEAT_HOLD_SECS;
         let motion = 1.0 + self.combo_heat * 0.18;
 
         self.tap_spring.set(-12.0 * motion.min(2.2), 620.0 * motion);
@@ -370,7 +377,17 @@ impl TapAnimator {
     /// Decays Combo Heat for `dt` seconds without touching the springs, so its
     /// curve follows wall time even while the render thread is blocked.
     pub fn decay_heat(&mut self, dt: f32) {
-        self.combo_heat *= (-dt * 1.6).exp();
+        let decay_dt = if self.combo_heat_hold_secs > 0.0 {
+            let consumed = self.combo_heat_hold_secs.min(dt);
+            self.combo_heat_hold_secs -= consumed;
+            dt - consumed
+        } else {
+            dt
+        };
+        if decay_dt <= 0.0 {
+            return;
+        }
+        self.combo_heat *= (-decay_dt * COMBO_HEAT_DECAY_RATE).exp();
         if self.combo_heat < 0.05 {
             self.combo_heat = 0.0;
         }
@@ -1346,8 +1363,16 @@ mod tests {
         let mut animator = TapAnimator::new();
         animator.tap(TapEffect::COMIC, ImpactIntensity::MEDIUM);
         let heat = animator.combo_heat;
-        animator.decay_heat(0.5);
-        assert!((animator.combo_heat - heat * (-0.8f32).exp()).abs() < 1e-6);
+        // Within the hold window after a tap, Combo Heat does not decay yet.
+        animator.decay_heat(super::COMBO_HEAT_HOLD_SECS * 0.5);
+        assert_eq!(animator.combo_heat, heat);
+        // The next step exhausts the remaining hold window and decays for 0.15 s.
+        let decay_dt = 0.15;
+        animator.decay_heat(super::COMBO_HEAT_HOLD_SECS * 0.5 + decay_dt);
+        assert!(
+            (animator.combo_heat - heat * (-decay_dt * super::COMBO_HEAT_DECAY_RATE).exp()).abs()
+                < 1e-6
+        );
         animator.decay_heat(10.0);
         assert_eq!(animator.combo_heat, 0.0);
     }
