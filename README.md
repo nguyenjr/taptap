@@ -58,7 +58,7 @@ These are the default bindings; each can be changed in the Settings window.
 | --- | --- |
 | `Ctrl + Shift + M` | Toggle the overlay Active / Inactive (restores the system cursor) |
 | `Ctrl + Shift + P` | Toggle Presentation Mode (blocks left and right clicks while keeping animation and sound) |
-| `Ctrl + Shift + H` | Toggle Show Hand (keep the normal System Cursor visible while effects and sound stay active) |
+| `Ctrl + Shift + H` | Toggle Show Hand (keep the normal System Cursor visible while Impact and Click Sound stay active) |
 | `Ctrl + Shift + =` | Increase hand size by 10% |
 | `Ctrl + Shift + -` | Decrease hand size by 10% |
 | `Ctrl + Shift + Q` | Emergency quit and cursor restore |

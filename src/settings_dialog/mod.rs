@@ -282,7 +282,7 @@ fn fold_capture_modifier(mods: &mut Modifiers, key: CaptureKey) -> Option<String
 pub(crate) enum SettingsIntent {
     Close,
     RestoreDefaults,
-    ToggleShowHand,
+    ToggleHand,
     ResizeDropdown(usize),
     ReadControls,
     CommitEdit(usize),
@@ -305,9 +305,7 @@ pub(crate) fn settings_intent(id: usize, notification: usize) -> SettingsIntent 
         ID_RESTORE_DEFAULTS if notification == BN_CLICKED as usize => {
             SettingsIntent::RestoreDefaults
         }
-        ID_SHOW_HAND_TOGGLE if notification == BN_CLICKED as usize => {
-            SettingsIntent::ToggleShowHand
-        }
+        ID_SHOW_HAND_TOGGLE if notification == BN_CLICKED as usize => SettingsIntent::ToggleHand,
         ID_STYLE_COMBO | ID_SOUND_COMBO | ID_EFFECT_COMBO
             if notification == CBN_DROPDOWN as usize =>
         {
@@ -1162,7 +1160,7 @@ impl SettingsDialog {
                 SettingsIntent::RestoreDefaults => {
                     return SettingsMessage::Event(self.restore_defaults());
                 }
-                SettingsIntent::ToggleShowHand => {
+                SettingsIntent::ToggleHand => {
                     self.draft.show_hand = !self.draft.show_hand;
                     self.sync_show_hand_toggle();
                     return SettingsMessage::Event(Event::SettingsChanged(self.draft));
@@ -1455,7 +1453,7 @@ mod tests {
     pub(crate) fn settings_buttons_act_only_on_clicks() {
         assert_eq!(
             settings_intent(ID_SHOW_HAND_TOGGLE, BN_CLICKED as usize),
-            SettingsIntent::ToggleShowHand
+            SettingsIntent::ToggleHand
         );
         assert_eq!(
             settings_intent(ID_SHOW_HAND_TOGGLE, BN_SETFOCUS as usize),

@@ -757,6 +757,13 @@ unsafe fn draw_keycap_tokens_on_dc(
     }
 }
 
+fn solid_aa_paint(rgb: (u8, u8, u8)) -> Paint<'static> {
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(rgb.0, rgb.1, rgb.2, 255);
+    paint.anti_alias = true;
+    paint
+}
+
 fn render_toggle_pixmap(
     width: u32,
     height: u32,
@@ -779,41 +786,28 @@ fn render_toggle_pixmap(
     let radius = track_h * 0.5;
 
     let track_path = rounded_rect_path_at(track_x, track_y, track_w, track_h, radius)?;
-    if checked {
-        let fill = if visual.pressed {
+    let track_fill = if checked {
+        if visual.pressed {
             theme.palette.accent_pressed
         } else if visual.hovered {
             theme.palette.accent_hover
         } else {
             theme.palette.accent
-        };
-        let mut paint = Paint::default();
-        paint.set_color_rgba8(fill.0, fill.1, fill.2, 255);
-        paint.anti_alias = true;
-        pixmap.fill_path(
-            &track_path,
-            &paint,
-            FillRule::Winding,
-            Transform::default(),
-            None,
-        );
+        }
+    } else if visual.hovered || visual.pressed {
+        theme.palette.control_hover
     } else {
-        let fill = if visual.hovered || visual.pressed {
-            theme.palette.control_hover
-        } else {
-            theme.palette.control_bg
-        };
-        let mut paint = Paint::default();
-        paint.set_color_rgba8(fill.0, fill.1, fill.2, 255);
-        paint.anti_alias = true;
-        pixmap.fill_path(
-            &track_path,
-            &paint,
-            FillRule::Winding,
-            Transform::default(),
-            None,
-        );
+        theme.palette.control_bg
+    };
+    pixmap.fill_path(
+        &track_path,
+        &solid_aa_paint(track_fill),
+        FillRule::Winding,
+        Transform::default(),
+        None,
+    );
 
+    if !checked {
         let border = if theme.mode == ThemeMode::HighContrast {
             theme.palette.text_fg
         } else {
@@ -828,16 +822,13 @@ fn render_toggle_pixmap(
             (track_h - bw).max(0.0),
             (radius - inset).max(0.0),
         ) {
-            let mut stroke_paint = Paint::default();
-            stroke_paint.set_color_rgba8(border.0, border.1, border.2, 255);
-            stroke_paint.anti_alias = true;
             let stroke = Stroke {
                 width: bw,
                 ..Default::default()
             };
             pixmap.stroke_path(
                 &border_path,
-                &stroke_paint,
+                &solid_aa_paint(border),
                 &stroke,
                 Transform::default(),
                 None,
@@ -860,12 +851,9 @@ fn render_toggle_pixmap(
         } else {
             theme.palette.text_fg
         };
-        let mut paint = Paint::default();
-        paint.set_color_rgba8(thumb_color.0, thumb_color.1, thumb_color.2, 255);
-        paint.anti_alias = true;
         pixmap.fill_path(
             &thumb_path,
-            &paint,
+            &solid_aa_paint(thumb_color),
             FillRule::Winding,
             Transform::default(),
             None,
@@ -881,15 +869,17 @@ fn render_toggle_pixmap(
             (h - 1.0).max(0.0),
             h * 0.5,
         ) {
-            let fg = theme.palette.text_fg;
-            let mut paint = Paint::default();
-            paint.set_color_rgba8(fg.0, fg.1, fg.2, 255);
-            paint.anti_alias = true;
             let stroke = Stroke {
                 width: (1.0 * dpi).max(1.0),
                 ..Default::default()
             };
-            pixmap.stroke_path(&focus_path, &paint, &stroke, Transform::default(), None);
+            pixmap.stroke_path(
+                &focus_path,
+                &solid_aa_paint(theme.palette.text_fg),
+                &stroke,
+                Transform::default(),
+                None,
+            );
         }
     }
 
