@@ -757,6 +757,171 @@ unsafe fn draw_keycap_tokens_on_dc(
     }
 }
 
+fn solid_aa_paint(rgb: (u8, u8, u8)) -> Paint<'static> {
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(rgb.0, rgb.1, rgb.2, 255);
+    paint.anti_alias = true;
+    paint
+}
+
+fn render_toggle_pixmap(
+    width: u32,
+    height: u32,
+    checked: bool,
+    visual: ButtonVisualState,
+    theme: RenderTheme<'_>,
+) -> Option<Pixmap> {
+    let mut pixmap = Pixmap::new(width, height)?;
+    let (bg_r, bg_g, bg_b) = theme.palette.card_bg;
+    pixmap.fill(tiny_skia::Color::from_rgba8(bg_r, bg_g, bg_b, 255));
+
+    let dpi = theme.dpi;
+    let w = width as f32;
+    let h = height as f32;
+    let pad = (2.0 * dpi).max(1.0);
+    let track_h = (h - pad * 2.0).max(8.0);
+    let track_w = (w - pad * 2.0).max(track_h + 4.0);
+    let track_x = (w - track_w) * 0.5;
+    let track_y = (h - track_h) * 0.5;
+    let radius = track_h * 0.5;
+
+    let track_path = rounded_rect_path_at(track_x, track_y, track_w, track_h, radius)?;
+    let track_fill = if checked {
+        if visual.pressed {
+            theme.palette.accent_pressed
+        } else if visual.hovered {
+            theme.palette.accent_hover
+        } else {
+            theme.palette.accent
+        }
+    } else if visual.hovered || visual.pressed {
+        theme.palette.control_hover
+    } else {
+        theme.palette.control_bg
+    };
+    pixmap.fill_path(
+        &track_path,
+        &solid_aa_paint(track_fill),
+        FillRule::Winding,
+        Transform::default(),
+        None,
+    );
+
+    if !checked {
+        let border = if theme.mode == ThemeMode::HighContrast {
+            theme.palette.text_fg
+        } else {
+            theme.palette.control_border
+        };
+        let bw = (1.0 * dpi).max(1.0);
+        let inset = bw * 0.5;
+        if let Some(border_path) = rounded_rect_path_at(
+            track_x + inset,
+            track_y + inset,
+            (track_w - bw).max(0.0),
+            (track_h - bw).max(0.0),
+            (radius - inset).max(0.0),
+        ) {
+            let stroke = Stroke {
+                width: bw,
+                ..Default::default()
+            };
+            pixmap.stroke_path(
+                &border_path,
+                &solid_aa_paint(border),
+                &stroke,
+                Transform::default(),
+                None,
+            );
+        }
+    }
+
+    let thumb_inset = (3.0 * dpi).max(2.0);
+    let thumb_d = (track_h - thumb_inset * 2.0).max(4.0);
+    let thumb_r = thumb_d * 0.5;
+    let thumb_x = if checked {
+        track_x + track_w - thumb_inset - thumb_d
+    } else {
+        track_x + thumb_inset
+    };
+    let thumb_y = track_y + (track_h - thumb_d) * 0.5;
+    if let Some(thumb_path) = rounded_rect_path_at(thumb_x, thumb_y, thumb_d, thumb_d, thumb_r) {
+        let thumb_color = if checked {
+            theme.palette.accent_text
+        } else {
+            theme.palette.text_fg
+        };
+        pixmap.fill_path(
+            &thumb_path,
+            &solid_aa_paint(thumb_color),
+            FillRule::Winding,
+            Transform::default(),
+            None,
+        );
+    }
+
+    if visual.focused && visual.show_focus_rect {
+        let inset = 0.5;
+        if let Some(focus_path) = rounded_rect_path_at(
+            inset,
+            inset,
+            (w - 1.0).max(0.0),
+            (h - 1.0).max(0.0),
+            h * 0.5,
+        ) {
+            let stroke = Stroke {
+                width: (1.0 * dpi).max(1.0),
+                ..Default::default()
+            };
+            pixmap.stroke_path(
+                &focus_path,
+                &solid_aa_paint(theme.palette.text_fg),
+                &stroke,
+                Transform::default(),
+                None,
+            );
+        }
+    }
+
+    Some(pixmap)
+}
+
+unsafe fn draw_toggle_button(dis: &DRAWITEMSTRUCT, state: &SettingsThemeState) {
+    let rc = dis.rcItem;
+    let w = rc.right - rc.left;
+    let h = rc.bottom - rc.top;
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let item_state = dis.itemState.0;
+    let visual = ButtonVisualState {
+        hovered: state.interaction.hovered_button == Some(dis.hwndItem)
+            || (item_state & ODS_HOTLIGHT.0) != 0,
+        pressed: (item_state & ODS_SELECTED.0) != 0,
+        focused: (item_state & ODS_FOCUS.0) != 0,
+        show_focus_rect: (item_state & ODS_NOFOCUSRECT.0) == 0,
+        capturing: false,
+    };
+    let Some(pixmap) = render_toggle_pixmap(
+        w as u32,
+        h as u32,
+        state.show_hand,
+        visual,
+        state.render_theme(),
+    ) else {
+        return;
+    };
+    let mut buf_dc = HDC::default();
+    let hbp = BeginBufferedPaint(dis.hDC, &rc, BPBF_TOPDOWNDIB, None, &mut buf_dc);
+    if hbp != 0 {
+        draw_pixmap_to_hdc(buf_dc, rc.left, rc.top, &pixmap);
+        let _ = BufferedPaintSetAlpha(hbp, None, 255);
+        let _ = EndBufferedPaint(hbp, true);
+    } else {
+        draw_pixmap_to_hdc(dis.hDC, rc.left, rc.top, &pixmap);
+    }
+}
+
 pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, state: &SettingsThemeState) {
     let rc = dis.rcItem;
     let w = rc.right - rc.left;
@@ -766,6 +931,10 @@ pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, state: &SettingsThe
     }
 
     let id = dis.CtlID as usize;
+    if id == ID_SHOW_HAND_TOGGLE {
+        draw_toggle_button(dis, state);
+        return;
+    }
     let role = if id == ID_CLOSE {
         ButtonRole::Primary
     } else if id == ID_RESTORE_DEFAULTS {
@@ -1850,6 +2019,7 @@ pub(super) struct SettingsThemeState {
     pub(super) control_brush: HBRUSH,
     pub(super) mica_active: bool,
     pub(super) dpi: f32,
+    pub(super) show_hand: bool,
     pub(super) interaction: ButtonInteractionState,
     pub(super) outside_card_statics: Vec<HWND>,
     pub(super) card_surface: Option<CachedCardSurface>,

@@ -220,6 +220,14 @@ impl HookContext {
     }
 }
 
+fn sync_system_cursor(show_hand: bool) {
+    if show_hand && cursor_hiding_enabled() {
+        cursor::hide_system_cursors();
+    } else {
+        cursor::restore_system_cursors();
+    }
+}
+
 fn cursor_hiding_enabled() -> bool {
     !cfg!(debug_assertions) || std::env::var_os("TAPTAP_NO_HIDE_CURSOR").is_none()
 }
@@ -461,9 +469,7 @@ impl Win32Platform {
                     status.hide();
                 }
             } else if snapshot.active {
-                if cursor_hiding_enabled() {
-                    cursor::hide_system_cursors();
-                }
+                sync_system_cursor(snapshot.show_hand);
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                 if snapshot.presentation && PRESENTATION_HOTKEY_REGISTERED.load(Ordering::SeqCst) {
                     if let Some(status) = &mut self.status {
@@ -644,11 +650,6 @@ impl Platform for Win32Platform {
                     let _ = handle.join();
                 }
             }
-            Effect::HideSystemCursors => {
-                if cursor_hiding_enabled() {
-                    cursor::hide_system_cursors();
-                }
-            }
             Effect::RestoreSystemCursors => cursor::restore_system_cursors(),
             Effect::PreviewChanged => {
                 // A control is previewing a value; the final commit emits
@@ -666,9 +667,7 @@ impl Platform for Win32Platform {
                 if !self.input_paused {
                     unsafe {
                         if snapshot.active {
-                            if cursor_hiding_enabled() {
-                                cursor::hide_system_cursors();
-                            }
+                            sync_system_cursor(snapshot.show_hand);
                             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                         } else {
                             cursor::restore_system_cursors();
@@ -934,7 +933,12 @@ mod tests {
 
         for (index, binding) in HOTKEYS_REGISTRY.iter().enumerate() {
             assert_eq!(binding.hotkey, HOTKEYS[index]);
-            assert_eq!(HOTKEY_IDS[index], index as i32 + 1);
+            assert!(binding.id > 0);
+            assert!(
+                HOTKEY_IDS.iter().filter(|&&id| id == binding.id).count() == 1,
+                "duplicate hotkey id {}",
+                binding.id
+            );
             assert_eq!(binding.label.matches("{}").count(), 1);
             assert!(!binding.plain_label().contains("{}"));
             assert_eq!(binding.menu_label.matches("{}").count(), 1);
@@ -945,7 +949,7 @@ mod tests {
 
         assert_eq!(
             defaults.specs.map(|spec| spec.vk),
-            [0x50, 0x4D, 0x51, 0xBB, 0xBD]
+            [0x4D, 0x50, 0x48, 0x51, 0xBB, 0xBD]
         );
         assert!(defaults.specs.iter().all(|spec| spec.mods.bits() == 6));
 

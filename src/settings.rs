@@ -258,6 +258,7 @@ pub const CLICK_SOUNDS: &[ClickSoundBinding] = &[
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
+    pub show_hand: bool,
     pub scale_pct: u32,
     pub hand_style: HandStyle,
     pub tap_effect: TapEffect,
@@ -270,6 +271,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            show_hand: true,
             scale_pct: 100,
             hand_style: HandStyle::default(),
             tap_effect: TapEffect::default(),
@@ -285,6 +287,18 @@ struct Field {
     key: &'static str,
     parse: fn(&str, &mut Settings),
     format: fn(&Settings) -> String,
+}
+
+fn parse_show_hand(value: &str, settings: &mut Settings) {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" => settings.show_hand = true,
+        "false" => settings.show_hand = false,
+        _ => {}
+    }
+}
+
+fn format_show_hand(settings: &Settings) -> String {
+    settings.show_hand.to_string()
 }
 
 fn parse_scale_pct(value: &str, settings: &mut Settings) {
@@ -437,6 +451,11 @@ pub(crate) fn hotkey_fields() -> impl Iterator<Item = (&'static str, Hotkey)> {
 }
 
 const FIELDS: &[Field] = &[
+    Field {
+        key: "show_hand",
+        parse: parse_show_hand,
+        format: format_show_hand,
+    },
     Field {
         key: "scale_pct",
         parse: parse_scale_pct,
@@ -655,7 +674,7 @@ mod tests {
         let dir = SettingsDir::new();
         let file = dir.file();
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, "hotkey_toggle_active=6:81\nhotkey_quit=6:80\n").unwrap();
+        fs::write(&file, "hotkey_toggle_active=6:81\nhotkey_quit=6:77\n").unwrap();
         let hotkeys = Settings::load_from(&file).unwrap().hotkeys;
         let defaults = HotkeyMap::default();
         assert_eq!(
@@ -675,7 +694,7 @@ mod tests {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(
             &file,
-            "hotkey_toggle_active=6:81\nhotkey_scale_up=6:80\nhotkey_scale_down=3:90\n",
+            "hotkey_toggle_active=6:81\nhotkey_scale_up=6:77\nhotkey_scale_down=3:90\n",
         )
         .unwrap();
         let hotkeys = Settings::load_from(&file).unwrap().hotkeys;
@@ -803,7 +822,7 @@ mod tests {
                 ..Default::default()
             }
         );
-        fs::write(&file, "hotkey_quit=6:80\n").unwrap();
+        fs::write(&file, "hotkey_quit=6:77\n").unwrap();
         assert_eq!(Settings::load_from(&file).unwrap(), Settings::default());
         fs::write(&file, "sound=unknown\nvolume=abc\n").unwrap();
         assert_eq!(Settings::load_from(&file).unwrap(), Settings::default());
@@ -828,7 +847,7 @@ mod tests {
         settings.save_to(&file).unwrap();
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
-            "scale_pct=100\nhand_style=gingerbread\ntap_effect=winter\nimpact_intensity=medium\nsound=jingle\nvolume=100\nhotkey_toggle_active=6:80\nhotkey_toggle_presentation=6:77\nhotkey_quit=6:81\nhotkey_scale_up=6:187\nhotkey_scale_down=6:189\n"
+            "show_hand=true\nscale_pct=100\nhand_style=gingerbread\ntap_effect=winter\nimpact_intensity=medium\nsound=jingle\nvolume=100\nhotkey_toggle_active=6:77\nhotkey_toggle_presentation=6:80\nhotkey_toggle_hand=6:72\nhotkey_quit=6:81\nhotkey_scale_up=6:187\nhotkey_scale_down=6:189\n"
         );
         fs::write(&file, "impact_intensity=High\n").unwrap();
         assert_eq!(
@@ -868,6 +887,23 @@ mod tests {
         menu_ids.sort_unstable();
         menu_ids.dedup();
         assert_eq!(menu_ids.len(), CLICK_SOUNDS.len());
+    }
+
+    #[test]
+    fn show_hand_round_trips_and_invalid_values_fall_back() {
+        let dir = SettingsDir::new();
+        let file = dir.file();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "show_hand=False\n").unwrap();
+        assert!(!Settings::load_from(&file).unwrap().show_hand);
+        let settings = Settings {
+            show_hand: false,
+            ..Default::default()
+        };
+        settings.save_to(&file).unwrap();
+        assert_eq!(Settings::load_from(&file).unwrap(), settings);
+        fs::write(&file, "show_hand=maybe\n").unwrap();
+        assert!(Settings::load_from(&file).unwrap().show_hand);
     }
 
     #[test]

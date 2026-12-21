@@ -367,6 +367,10 @@ impl TapAnimator {
     /// Whether anything visible is still moving: an Impact burst alive or any
     /// spring unsettled. Combo Heat alone is not visible motion; it keeps
     /// decaying through [`Self::decay_heat`] without forcing frames.
+    pub fn has_bursts(&self) -> bool {
+        !self.bursts.is_empty()
+    }
+
     pub fn is_animating(&self) -> bool {
         !self.bursts.is_empty()
             || !self.tap_spring.is_settled()
@@ -454,6 +458,7 @@ impl TapAnimator {
         dpi_scale: f32,
         user_scale: f32,
         hand_style: HandStyle,
+        show_hand: bool,
     ) -> DirtyRect {
         debug_assert_eq!(dst.len(), (CANVAS_SIZE * CANVAS_SIZE * 4) as usize);
         let canvas_size = CANVAS_SIZE as i32;
@@ -474,42 +479,44 @@ impl TapAnimator {
         let effect_scale = (dpi_scale * user_scale.sqrt()).clamp(0.6, 2.5);
         self.draw_impact_bursts(effect_scale, &mut bounds);
 
-        let total_scale = (self.scale_spring.value() * dpi_scale).clamp(0.20, 1.45);
-        let tap_dist = self.tap_spring.value() * effect_scale;
-        let angle_deg = BASE_ANGLE_DEG + self.tilt_spring.value().clamp(-35.0, 35.0);
+        if show_hand {
+            let total_scale = (self.scale_spring.value() * dpi_scale).clamp(0.20, 1.45);
+            let tap_dist = self.tap_spring.value() * effect_scale;
+            let angle_deg = BASE_ANGLE_DEG + self.tilt_spring.value().clamp(-35.0, 35.0);
 
-        let rad = BASE_ANGLE_DEG.to_radians();
-        let dir_x = rad.sin();
-        let dir_y = -rad.cos();
+            let rad = BASE_ANGLE_DEG.to_radians();
+            let dir_x = rad.sin();
+            let dir_y = -rad.cos();
 
-        let transform = Transform::from_translate(-SVG_TIP_X, -SVG_TIP_Y)
-            .post_scale(total_scale, total_scale)
-            .post_rotate(angle_deg)
-            .post_translate(
-                HOTSPOT_X as f32 + tap_dist * dir_x,
-                HOTSPOT_Y as f32 + tap_dist * dir_y,
+            let transform = Transform::from_translate(-SVG_TIP_X, -SVG_TIP_Y)
+                .post_scale(total_scale, total_scale)
+                .post_rotate(angle_deg)
+                .post_translate(
+                    HOTSPOT_X as f32 + tap_dist * dir_x,
+                    HOTSPOT_Y as f32 + tap_dist * dir_y,
+                );
+
+            // The hand pixmap's whole rectangle is what gets filtered and drawn.
+            let hand_pixmap = self.hand_pixmaps[hand_style.as_index()].as_ref();
+            bounds.add(
+                Rect::from_xywh(
+                    0.0,
+                    0.0,
+                    hand_pixmap.width() as f32,
+                    hand_pixmap.height() as f32,
+                )
+                .and_then(|rect| rect.transform(transform)),
             );
 
-        // The hand pixmap's whole rectangle is what gets filtered and drawn.
-        let hand_pixmap = self.hand_pixmaps[hand_style.as_index()].as_ref();
-        bounds.add(
-            Rect::from_xywh(
-                0.0,
-                0.0,
-                hand_pixmap.width() as f32,
-                hand_pixmap.height() as f32,
-            )
-            .and_then(|rect| rect.transform(transform)),
-        );
+            let paint = PixmapPaint {
+                opacity: 1.0,
+                blend_mode: tiny_skia::BlendMode::SourceOver,
+                quality: tiny_skia::FilterQuality::Bilinear,
+            };
 
-        let paint = PixmapPaint {
-            opacity: 1.0,
-            blend_mode: tiny_skia::BlendMode::SourceOver,
-            quality: tiny_skia::FilterQuality::Bilinear,
-        };
-
-        self.canvas
-            .draw_pixmap(0, 0, hand_pixmap, &paint, transform, None);
+            self.canvas
+                .draw_pixmap(0, 0, hand_pixmap, &paint, transform, None);
+        }
 
         // Pad and clip once, so the cleared region is exactly the presented one.
         let current_bounds = DirtyRect::from_bounds(bounds.bounds)
@@ -1155,7 +1162,7 @@ mod tests {
         style: HandStyle,
     ) -> DirtyRect {
         let mut dst = vec![0u8; (CANVAS_SIZE * CANVAS_SIZE * 4) as usize];
-        let dirty = animator.render_bgra(&mut dst, dpi_scale, user_scale, style);
+        let dirty = animator.render_bgra(&mut dst, dpi_scale, user_scale, style, true);
 
         let canvas = animator.canvas_data();
         for y in 0..CANVAS_SIZE as i32 {
@@ -1306,7 +1313,7 @@ mod tests {
 
             let mut fresh = TapAnimator::new();
             let mut fresh_dst = vec![0u8; (CANVAS_SIZE * CANVAS_SIZE * 4) as usize];
-            fresh.render_bgra(&mut fresh_dst, 1.0, 1.0, style);
+            fresh.render_bgra(&mut fresh_dst, 1.0, 1.0, style, true);
 
             assert_eq!(
                 animator.canvas_data(),
@@ -1461,7 +1468,7 @@ mod tests {
     fn every_hand_style_matches_classic_resting_footprint() {
         let mut dst = vec![0u8; (CANVAS_SIZE * CANVAS_SIZE * 4) as usize];
         let mut classic_anim = TapAnimator::new();
-        classic_anim.render_bgra(&mut dst, 1.0, 1.0, HandStyle::CLASSIC);
+        classic_anim.render_bgra(&mut dst, 1.0, 1.0, HandStyle::CLASSIC, true);
         let (cx0, cy0, cx1, cy1) = visible_alpha_bounds(classic_anim.canvas_data()).unwrap();
         let classic_w = (cx1 - cx0 + 1) as f32;
         let classic_h = (cy1 - cy0 + 1) as f32;
@@ -1469,7 +1476,7 @@ mod tests {
         for index in 1..HAND_STYLES.len() {
             let style = HandStyle::from_index(index as u8);
             let mut animator = TapAnimator::new();
-            animator.render_bgra(&mut dst, 1.0, 1.0, style);
+            animator.render_bgra(&mut dst, 1.0, 1.0, style, true);
             let (x0, y0, x1, y1) = visible_alpha_bounds(animator.canvas_data()).unwrap();
             let w_ratio = (x1 - x0 + 1) as f32 / classic_w;
             let h_ratio = (y1 - y0 + 1) as f32 / classic_h;
@@ -1499,7 +1506,7 @@ mod tests {
                 animator.tap(effect, ImpactIntensity::MEDIUM);
                 for _ in 0..10 {
                     animator.step(0.032, 1.0);
-                    animator.render_bgra(&mut dst, 1.0, 1.0, HandStyle::CLASSIC);
+                    animator.render_bgra(&mut dst, 1.0, 1.0, HandStyle::CLASSIC, true);
                     let (x0, y0, x1, y1) = visible_alpha_bounds(animator.canvas_data()).unwrap();
                     assert!(
                         x0 > 0 && y0 > 0 && x1 < max_edge && y1 < max_edge,
@@ -1509,5 +1516,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hidden_hand_clears_hand_and_still_renders_impact_bursts() {
+        let mut animator = TapAnimator::new();
+        let mut dst = vec![0u8; (CANVAS_SIZE * CANVAS_SIZE * 4) as usize];
+
+        // First render with Hand visible draws opaque pixels.
+        animator.render_bgra(&mut dst, 1.0, 1.0, HandStyle::CLASSIC, true);
+        assert!(visible_alpha_bounds(animator.canvas_data()).is_some());
+
+        // Switching Show Hand off clears the previous frame to transparent.
+        animator.render_bgra(&mut dst, 1.0, 1.0, HandStyle::CLASSIC, false);
+        assert!(visible_alpha_bounds(animator.canvas_data()).is_none());
+
+        // Tapping while Show Hand is off still renders the Impact burst.
+        animator.tap(TapEffect::COMIC, ImpactIntensity::MEDIUM);
+        animator.step(0.032, 1.0);
+        assert!(animator.has_bursts());
+        animator.render_bgra(&mut dst, 1.0, 1.0, HandStyle::CLASSIC, false);
+        assert!(visible_alpha_bounds(animator.canvas_data()).is_some());
     }
 }
