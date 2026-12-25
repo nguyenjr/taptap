@@ -29,8 +29,8 @@ use platform::{
     hotkey_from_id, Effect, Event, Hotkey, NotifyKind, Platform, HOTKEYS_REGISTRY, HOTKEY_IDS,
 };
 use render_loop::{
-    spawn_render_thread, RenderFailure, WM_APP_PAUSE_INPUT, WM_APP_POINTER_MONITOR_CHANGED,
-    WM_APP_RESUME_INPUT,
+    spawn_render_thread, RenderFailure, WM_APP_OPEN_SETTINGS, WM_APP_PAUSE_INPUT,
+    WM_APP_POINTER_MONITOR_CHANGED, WM_APP_RESUME_INPUT,
 };
 use settings::{format_hotkey_spec, HotkeyMap, Settings, SoundPreset};
 use settings_dialog::{settings_wnd_proc, SettingsDialog, SettingsMessage};
@@ -285,9 +285,6 @@ fn record_failure(message: &str, detail: &str) -> String {
 const WM_APP_SETTINGCHANGE: u32 = WM_APP + WM_SETTINGCHANGE;
 const WM_APP_THEMECHANGED: u32 = WM_APP + WM_THEMECHANGED;
 const WM_APP_DWMCOLORIZATIONCOLORCHANGED: u32 = WM_APP + WM_DWMCOLORIZATIONCOLORCHANGED;
-/// Posted by a second launch of `taptap.exe` to focus the running instance's
-/// Settings window instead of showing an "already running" modal.
-const WM_APP_OPEN_SETTINGS: u32 = WM_APP + 4;
 
 /// Whether a queued message should trigger a live Windows Theme and system
 /// accent reload. Top-level window procedures receive these broadcasts via
@@ -773,12 +770,14 @@ impl Platform for Win32Platform {
 }
 
 pub(crate) const SINGLE_INSTANCE_MUTEX: &str = "Local\\TapTap_SingleInstance_Mutex";
+const OVERLAY_WINDOW_CLASS: PCWSTR = w!("TapTapOverlayWindowClass");
+const OVERLAY_WINDOW_TITLE: PCWSTR = w!("TapTapOverlay");
 
 /// Signals the already-running TapTap instance to open and focus Settings.
 /// Returns `false` only if the existing overlay window cannot be found yet.
 fn signal_existing_instance_to_open_settings() -> bool {
     unsafe {
-        let Ok(existing) = FindWindowW(w!("TapTapOverlayWindowClass"), w!("TapTapOverlay")) else {
+        let Ok(existing) = FindWindowW(OVERLAY_WINDOW_CLASS, OVERLAY_WINDOW_TITLE) else {
             return false;
         };
         if existing.0.is_null() {
@@ -830,7 +829,7 @@ fn main() {
 
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
-        let class_name: PCWSTR = w!("TapTapOverlayWindowClass");
+        let class_name: PCWSTR = OVERLAY_WINDOW_CLASS;
 
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -872,7 +871,7 @@ fn main() {
         let hwnd = CreateWindowExW(
             ex_style,
             class_name,
-            w!("TapTapOverlay"),
+            OVERLAY_WINDOW_TITLE,
             WS_POPUP | WS_VISIBLE,
             0,
             0,

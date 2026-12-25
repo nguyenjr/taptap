@@ -281,10 +281,6 @@ pub(crate) fn format_tray_tooltip(snapshot: OverlayStateSnapshot) -> String {
         let hotkey = format_hotkey_spec(snapshot.hotkeys.spec(Hotkey::ToggleActive));
         return format!("TapTap \u{2014} Inactive ({hotkey})");
     }
-    if snapshot.presentation {
-        let hotkey = format_hotkey_spec(snapshot.hotkeys.spec(Hotkey::TogglePresentation));
-        return format!("TapTap \u{2014} Presentation Mode ({hotkey} to exit)");
-    }
     let hand = if snapshot.show_hand {
         format!(
             "{} ({}%)",
@@ -299,10 +295,15 @@ pub(crate) fn format_tray_tooltip(snapshot: OverlayStateSnapshot) -> String {
     } else {
         format!("{}%", snapshot.volume)
     };
-    format!(
-        "TapTap \u{2014} Active \u{00B7} {hand} \u{00B7} {} \u{00B7} Volume {volume}",
+    let detail = format!(
+        "{hand} \u{00B7} {} \u{00B7} Volume {volume}",
         snapshot.tap_effect.binding().label
-    )
+    );
+    if snapshot.presentation {
+        let hotkey = format_hotkey_spec(snapshot.hotkeys.spec(Hotkey::TogglePresentation));
+        return format!("TapTap \u{2014} Presentation Mode ({hotkey} to exit) \u{00B7} {detail}");
+    }
+    format!("TapTap \u{2014} Active \u{00B7} {detail}")
 }
 
 /// Whether a tray icon mouse event should open the Settings window directly.
@@ -744,23 +745,27 @@ mod tests {
         });
         assert_eq!(
             presenting,
-            "TapTap \u{2014} Presentation Mode (Ctrl+Shift+P to exit)"
+            "TapTap \u{2014} Presentation Mode (Ctrl+Shift+P to exit) \u{00B7} Classic (100%) \u{00B7} Comic \u{00B7} Volume 100%"
         );
 
-        // Even the longest combination must fit within Windows's 128 UTF-16 unit tooltip ceiling.
-        for style_idx in 0..HAND_STYLES.len() {
-            for effect_idx in 0..TAP_EFFECTS.len() {
-                let tip = format_tray_tooltip(OverlayStateSnapshot {
-                    hand_style: HandStyle::from_index(style_idx as u8),
-                    scale_pct: 200,
-                    tap_effect: TapEffect::from_index(effect_idx as u8),
-                    volume: 100,
-                    ..Default::default()
-                });
-                assert!(
-                    tip.encode_utf16().count() < 128,
-                    "tooltip '{tip}' exceeds 128 UTF-16 units"
-                );
+        // Even the longest combination (including Presentation Mode) must fit within
+        // Windows's 128 UTF-16 unit tooltip ceiling.
+        for presentation in [false, true] {
+            for style_idx in 0..HAND_STYLES.len() {
+                for effect_idx in 0..TAP_EFFECTS.len() {
+                    let tip = format_tray_tooltip(OverlayStateSnapshot {
+                        presentation,
+                        hand_style: HandStyle::from_index(style_idx as u8),
+                        scale_pct: 200,
+                        tap_effect: TapEffect::from_index(effect_idx as u8),
+                        volume: 100,
+                        ..Default::default()
+                    });
+                    assert!(
+                        tip.encode_utf16().count() < 128,
+                        "tooltip '{tip}' exceeds 128 UTF-16 units"
+                    );
+                }
             }
         }
     }

@@ -124,24 +124,10 @@ impl App {
     /// wakes the render thread.
     fn change_settings(&mut self, settings: Settings, platform: &mut dyn Platform, persist: bool) {
         let previous = self.state.settings();
-        let previous_persisted = persist.then(|| self.state.persisted_settings()).flatten();
         self.state.apply(Command::SettingsLoaded(settings));
         let updated = self.state.settings();
         let changed = previous != updated;
-        let sound_changed = changed && previous.sound != updated.sound;
-        if sound_changed {
-            platform.emit(Effect::PreviewClickSound(updated.sound));
-        }
-        let tap_preview_changed = changed
-            && (previous.tap_effect != updated.tap_effect
-                || (previous.impact_intensity != updated.impact_intensity
-                    && updated.impact_intensity != crate::tap_effect::ImpactIntensity::OFF));
-        if tap_preview_changed {
-            platform.emit(Effect::PreviewImpact(
-                updated.tap_effect,
-                updated.impact_intensity,
-            ));
-        }
+        self.emit_setting_previews(previous, updated, persist, platform);
         if !persist {
             if changed {
                 platform.emit(Effect::PreviewChanged);
@@ -151,11 +137,6 @@ impl App {
         // A preview may already have applied the final value, so the commit
         // can be a state no-op that still has to persist the change.
         let unsaved = self.state.take_unsaved(updated);
-        let volume_committed = (changed && previous.volume != updated.volume)
-            || previous_persisted.is_some_and(|saved| saved.volume != updated.volume);
-        if !sound_changed && volume_committed && updated.volume > 0 {
-            platform.emit(Effect::PreviewClickSound(updated.sound));
-        }
         if let Some(unsaved) = unsaved {
             platform.emit(Effect::SaveSettings(unsaved));
         }
@@ -164,6 +145,40 @@ impl App {
         }
         if changed || unsaved.is_some() {
             platform.emit(Effect::StateChanged);
+        }
+    }
+
+    fn emit_setting_previews(
+        &self,
+        previous: Settings,
+        updated: Settings,
+        persist: bool,
+        platform: &mut dyn Platform,
+    ) {
+        let sound_changed = previous.sound != updated.sound;
+        if sound_changed {
+            platform.emit(Effect::PreviewClickSound(updated.sound));
+        }
+        let tap_preview_changed = updated.impact_intensity
+            != crate::tap_effect::ImpactIntensity::OFF
+            && (previous.tap_effect != updated.tap_effect
+                || previous.impact_intensity != updated.impact_intensity);
+        if tap_preview_changed {
+            platform.emit(Effect::PreviewImpact(
+                updated.tap_effect,
+                updated.impact_intensity,
+            ));
+        }
+        if !persist {
+            if previous.volume != updated.volume {
+                self.state.note_volume_preview();
+            }
+            return;
+        }
+        let volume_committed =
+            previous.volume != updated.volume || self.state.take_volume_preview_pending();
+        if !sound_changed && volume_committed && updated.volume > 0 {
+            platform.emit(Effect::PreviewClickSound(updated.sound));
         }
     }
 
@@ -821,6 +836,20 @@ mod tests {
             .effects
             .iter()
             .any(|effect| matches!(effect, Effect::PreviewImpact(_, _))));
+        // Changing Tap Effect while Impact Intensity is Off must not emit a preview Tap.
+        platform.effects.clear();
+        app.handle(
+            Event::SettingsChanged(Settings {
+                tap_effect: TapEffect::CONFETTI,
+                impact_intensity: ImpactIntensity::OFF,
+                ..Default::default()
+            }),
+            &mut platform,
+        );
+        assert!(!platform
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::PreviewImpact(_, _))));
     }
 
     #[test]
@@ -828,6 +857,11 @@ mod tests {
         let mut platform = FakePlatform::new(vec![]);
         let mut app = App::new(Arc::new(OverlayState::new()));
         app.handle(Event::SettingsLoaded(Settings::default()), &mut platform);
+        // Even after a failed save invalidates persist_baseline, a drag release still previews.
+        app.handle(
+            Event::SettingsSaveFailed("disk full".to_string()),
+            &mut platform,
+        );
         platform.effects.clear();
 
         // Dragging Volume does not spam audio on every thumb track.

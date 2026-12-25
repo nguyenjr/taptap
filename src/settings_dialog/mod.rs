@@ -1144,6 +1144,12 @@ impl SettingsDialog {
         self.hwnd
     }
 
+    fn is_open_combo(&self, hwnd: HWND) -> bool {
+        (hwnd == self.style_combo || hwnd == self.sound_combo || hwnd == self.effect_combo)
+            && !hwnd.0.is_null()
+            && unsafe { SendMessageW(hwnd, CB_GETDROPPEDSTATE, WPARAM(0), LPARAM(0)).0 != 0 }
+    }
+
     /// Routes a UI-loop window message belonging to the Settings dialog,
     /// returning an `Event` when user interaction changes state.
     pub(crate) fn handle_message(&mut self, raw: MSG) -> SettingsMessage {
@@ -1291,6 +1297,9 @@ impl SettingsDialog {
         {
             let vk = raw.wParam.0 as u32;
             if vk == VK_ESCAPE.0 as u32 {
+                if self.is_open_combo(raw.hwnd) {
+                    return SettingsMessage::Ignored;
+                }
                 return SettingsMessage::Event(self.commit_and_close());
             }
             if vk == VK_TAB.0 as u32 {
@@ -1593,19 +1602,15 @@ mod tests {
         assert_eq!(fold_capture_modifier(&mut mods, CaptureKey::Up(0x4B)), None);
     }
 
-    #[test]
-    pub(crate) fn capture_targets_are_the_hotkey_buttons_while_capturing() {
-        let target = HWND(0x1234 as *mut _);
-        let other = HWND(0x5678 as *mut _);
-        // Built by hand: this only decides which window a capture takes keys from.
-        let mut dialog = SettingsDialog {
+    fn dummy_dialog() -> SettingsDialog {
+        SettingsDialog {
             hwnd: HWND::default(),
             draft: Settings::default(),
             show_hand_toggle: HWND::default(),
             style_combo: HWND::default(),
             sound_combo: HWND::default(),
             effect_combo: HWND::default(),
-            hotkey_items: vec![(Hotkey::ToggleActive, target)],
+            hotkey_items: Vec::new(),
             tooltip: HWND::default(),
             controls: Vec::new(),
             child_hwnds: Vec::new(),
@@ -1620,7 +1625,16 @@ mod tests {
             fonts: SettingsFonts::default(),
             capturing: None,
             capture_mods: Modifiers::default(),
-        };
+        }
+    }
+
+    #[test]
+    pub(crate) fn capture_targets_are_the_hotkey_buttons_while_capturing() {
+        let target = HWND(0x1234 as *mut _);
+        let other = HWND(0x5678 as *mut _);
+        // Built by hand: this only decides which window a capture takes keys from.
+        let mut dialog = dummy_dialog();
+        dialog.hotkey_items.push((Hotkey::ToggleActive, target));
         // No capture in progress: no window owns the keys.
         assert!(!dialog.is_capture_target(target));
         dialog.capturing = Some(Hotkey::ToggleActive);
@@ -2998,29 +3012,9 @@ mod tests {
     fn escape_outside_capture_or_edit_closes_settings() {
         let dialog_hwnd = HWND(0x2001 as *mut _);
         let focus_ctrl = HWND(0x2002 as *mut _);
-        let mut dialog = SettingsDialog {
-            hwnd: dialog_hwnd,
-            draft: Settings::default(),
-            show_hand_toggle: HWND::default(),
-            style_combo: HWND::default(),
-            sound_combo: HWND::default(),
-            effect_combo: HWND::default(),
-            hotkey_items: Vec::new(),
-            tooltip: HWND::default(),
-            controls: Vec::new(),
-            child_hwnds: Vec::new(),
-            tab_order: vec![focus_ctrl],
-            size_slider: HWND::default(),
-            volume_slider: HWND::default(),
-            intensity_slider: HWND::default(),
-            size_label: HWND::default(),
-            volume_label: HWND::default(),
-            intensity_label: HWND::default(),
-            warning: HWND::default(),
-            fonts: SettingsFonts::default(),
-            capturing: None,
-            capture_mods: Modifiers::default(),
-        };
+        let mut dialog = dummy_dialog();
+        dialog.hwnd = dialog_hwnd;
+        dialog.tab_order = vec![focus_ctrl];
 
         let esc_from_child = MSG {
             hwnd: focus_ctrl,
@@ -3047,29 +3041,7 @@ mod tests {
 
     #[test]
     fn wm_hotkey_during_capture_finishes_instead_of_getting_stuck() {
-        let mut dialog = SettingsDialog {
-            hwnd: HWND::default(),
-            draft: Settings::default(),
-            show_hand_toggle: HWND::default(),
-            style_combo: HWND::default(),
-            sound_combo: HWND::default(),
-            effect_combo: HWND::default(),
-            hotkey_items: Vec::new(),
-            tooltip: HWND::default(),
-            controls: Vec::new(),
-            child_hwnds: Vec::new(),
-            tab_order: Vec::new(),
-            size_slider: HWND::default(),
-            volume_slider: HWND::default(),
-            intensity_slider: HWND::default(),
-            size_label: HWND::default(),
-            volume_label: HWND::default(),
-            intensity_label: HWND::default(),
-            warning: HWND::default(),
-            fonts: SettingsFonts::default(),
-            capturing: None,
-            capture_mods: Modifiers::default(),
-        };
+        let mut dialog = dummy_dialog();
 
         // Outside capture, WM_HOTKEY is ignored by the dialog.
         let toggle_id = HOTKEYS_REGISTRY[0].id as usize;
