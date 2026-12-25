@@ -86,14 +86,7 @@ impl TopmostSchedule {
 
     /// Whether topmost should be asserted right now.
     pub(crate) fn is_due(&self, active: bool, now: Instant) -> bool {
-        if !active {
-            return false;
-        }
-        if self.next_followup().is_some_and(|deadline| now >= deadline) {
-            return true;
-        }
-        self.last_asserted
-            .is_none_or(|at| now.saturating_duration_since(at) >= TOPMOST_PERIOD)
+        self.blocking_timeout(active, now).is_zero()
     }
 
     /// How long the render thread may block before waking for the next topmost

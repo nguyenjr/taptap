@@ -72,17 +72,19 @@ enum InputEvent {
     PreviewImpact(tap_effect::TapEffect, tap_effect::ImpactIntensity),
 }
 
+struct ForegroundPauseInput {
+    foreground_elevated: bool,
+    self_elevated: bool,
+    foreground_above_overlay: bool,
+}
+
 /// Whether the Overlay must pause: either input is going to a window more
 /// elevated than this process (where Windows does not deliver low-level hook
 /// events), or the foreground window sits in a higher Windows Z-order band
 /// above the Overlay (such as Start Menu, Search, or Quick Settings) that DWM
 /// always composites on top of normal `HWND_TOPMOST` windows.
-fn pause_input(
-    foreground_elevated: bool,
-    self_elevated: bool,
-    foreground_above_overlay: bool,
-) -> bool {
-    (foreground_elevated && !self_elevated) || foreground_above_overlay
+fn pause_input(input: ForegroundPauseInput) -> bool {
+    (input.foreground_elevated && !input.self_elevated) || input.foreground_above_overlay
 }
 
 /// Desktop Z-order band (`ZBID_DESKTOP`); normal `HWND_TOPMOST` windows live
@@ -146,7 +148,11 @@ impl ForegroundWatch {
             process_is_elevated(process_id).unwrap_or(true)
         };
         let above_overlay = is_higher_zorder_band(window_band(hwnd));
-        let paused = pause_input(elevated, self_elevated, above_overlay);
+        let paused = pause_input(ForegroundPauseInput {
+            foreground_elevated: elevated,
+            self_elevated,
+            foreground_above_overlay: above_overlay,
+        });
         self.cached = Some((raw, paused));
         paused
     }
@@ -427,7 +433,7 @@ fn register_hotkeys(map: HotkeyMap) -> Vec<String> {
     failures
 }
 
-const TOPMOST_WIN_EVENTS: [u32; 2] = [EVENT_SYSTEM_MENUPOPUPSTART, EVENT_SYSTEM_FOREGROUND];
+const SYSTEM_WIN_EVENTS: [u32; 2] = [EVENT_SYSTEM_MENUPOPUPSTART, EVENT_SYSTEM_FOREGROUND];
 
 /// Whether a system WinEvent should immediately re-assert topmost z-order
 /// for the Overlay on the UI thread. Only low-frequency system menu-popup and
@@ -437,13 +443,13 @@ fn should_reassert_topmost_on_win_event(
     overlay_active: bool,
     input_paused: bool,
 ) -> bool {
-    overlay_active && !input_paused && TOPMOST_WIN_EVENTS.contains(&event)
+    overlay_active && !input_paused && SYSTEM_WIN_EVENTS.contains(&event)
 }
 
 unsafe extern "system" fn win_event_proc(
     _hook: HWINEVENTHOOK,
     event: u32,
-    _hwnd: HWND,
+    hwnd: HWND,
     _id_object: i32,
     _id_child: i32,
     _id_event_thread: u32,
@@ -463,6 +469,9 @@ unsafe extern "system" fn win_event_proc(
     if !should_reassert_topmost_on_win_event(event, active, paused) {
         return;
     }
+    if event == EVENT_SYSTEM_FOREGROUND && is_higher_zorder_band(window_band(hwnd)) {
+        return;
+    }
     let raw = OVERLAY_HWND.load(Ordering::Acquire);
     if raw != 0 {
         reassert_topmost(HWND(raw as *mut _));
@@ -479,9 +488,9 @@ impl Drop for WinEventHookGuard {
     }
 }
 
-fn install_topmost_win_event_hooks() -> Vec<WinEventHookGuard> {
-    let mut guards = Vec::with_capacity(TOPMOST_WIN_EVENTS.len());
-    for event in TOPMOST_WIN_EVENTS {
+fn install_system_win_event_hooks() -> Vec<WinEventHookGuard> {
+    let mut guards = Vec::with_capacity(SYSTEM_WIN_EVENTS.len());
+    for event in SYSTEM_WIN_EVENTS {
         let hook = unsafe {
             SetWinEventHook(
                 event,
@@ -495,7 +504,7 @@ fn install_topmost_win_event_hooks() -> Vec<WinEventHookGuard> {
         };
         if hook.is_invalid() {
             let _ = record_failure(
-                "Could not install a system menu hook.",
+                "Could not install a system event hook.",
                 &format!("SetWinEventHook(0x{event:04x}) returned null"),
             );
         } else {
@@ -758,7 +767,7 @@ impl Platform for Win32Platform {
                         ));
                     }
                 }
-                self.win_event_hooks = install_topmost_win_event_hooks();
+                self.win_event_hooks = install_system_win_event_hooks();
             },
             Effect::RemoveMouseHook => {
                 self.hook = None;
@@ -1061,16 +1070,43 @@ mod tests {
 
     #[test]
     fn a_more_elevated_or_higher_band_foreground_pauses_the_overlay() {
-        assert!(pause_input(true, false, false));
-        assert!(!pause_input(true, true, false), "we are elevated too");
-        assert!(!pause_input(false, false, false));
-        assert!(!pause_input(false, true, false));
+        assert!(pause_input(ForegroundPauseInput {
+            foreground_elevated: true,
+            self_elevated: false,
+            foreground_above_overlay: false,
+        }));
         assert!(
-            pause_input(false, false, true),
+            !pause_input(ForegroundPauseInput {
+                foreground_elevated: true,
+                self_elevated: true,
+                foreground_above_overlay: false,
+            }),
+            "we are elevated too"
+        );
+        assert!(!pause_input(ForegroundPauseInput {
+            foreground_elevated: false,
+            self_elevated: false,
+            foreground_above_overlay: false,
+        }));
+        assert!(!pause_input(ForegroundPauseInput {
+            foreground_elevated: false,
+            self_elevated: true,
+            foreground_above_overlay: false,
+        }));
+        assert!(
+            pause_input(ForegroundPauseInput {
+                foreground_elevated: false,
+                self_elevated: false,
+                foreground_above_overlay: true,
+            }),
             "higher Z-order band (e.g. Start Menu) hides the Overlay"
         );
         assert!(
-            pause_input(false, true, true),
+            pause_input(ForegroundPauseInput {
+                foreground_elevated: false,
+                self_elevated: true,
+                foreground_above_overlay: true,
+            }),
             "higher Z-order band still sits above an elevated non-uiAccess Overlay"
         );
     }

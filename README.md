@@ -80,7 +80,7 @@ Hover the tray icon to see the current Overlay State (Active/Inactive/Presentati
 
 While the overlay is Active, Presentation Mode deliberately suppresses left and right mouse clicks across the desktop, so the tray cannot be used while it is on — use the hotkeys to leave that state or quit. Middle-click, the back/forward buttons, and scrolling are not suppressed. Toggling the overlay Inactive ends click suppression. If the Global Hotkey for Presentation Mode could not be registered, Presentation Mode turns itself off so the mouse stays usable.
 
-Some windows run elevated (Task Manager, an administrator console). Windows does not deliver mouse input aimed at them to TapTap's hook, so while one of them is in front TapTap pauses: it gives your pointer back and hides the overlay until that window is no longer in front. Global hotkeys keep working during the pause.
+Some windows run elevated (Task Manager, an administrator console), where Windows does not deliver mouse input aimed at them to TapTap's hook, and some Windows shell surfaces (Start Menu, Search, Quick Settings, Notification Center) sit in protected Z-order bands that Windows always draws above normal desktop overlays. While one of them is in front TapTap pauses: it restores the System Cursor and hides the Overlay until a normal window returns to the front. Global Hotkeys keep working during the pause.
 
 ---
 
