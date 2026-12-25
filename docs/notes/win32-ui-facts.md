@@ -18,12 +18,12 @@ Cached facts about the UI dependencies. Verify against the pinned versions only 
 
 - Use `MonitorFromWindow(None, MONITOR_DEFAULTTOPRIMARY)` for the primary monitor. A non-null window handle can resolve to that window's monitor instead.
 - `GetMonitorInfoW` fills `MONITORINFO.rcWork` once `cbSize` is set. Use `rcWork` for a bottom-right position that clears the taskbar.
-- At 150% DPI on 1920×1080 (`work.bottom = 1032`), the fixed `640×846` logical client Settings window scales taller than the work area; `center_window_in_work_area` clamps `top` to `work.top` so the title bar stays reachable, while the bottom footer can extend behind the taskbar.
+- The fixed `920×544` logical client two-column Settings window fits within standard 1366×768@100%, 1920×1080@125%, and 1920×1080@150% work areas; `center_window_in_work_area` still clamps `top` to `work.top` on smaller displays so the title bar stays reachable.
 - Keep the combo box itself at its normal closed height; its `ComboLBox` popup owns the list height. On `CBN_DROPDOWN`, get the popup from `GetComboBoxInfo.hwndList`, use `CB_GETCOUNT` and `CB_GETITEMHEIGHT` to size it to at most 8 rows, set the dropped width with `CB_SETDROPPEDWIDTH`, then `InvalidateRect` the popup and combo. `CB_SETMINVISIBLE` is not reliable here. Verify the drop-down in a desktop session, since GUI placement is not covered by CI.
 
 ## Modeless dialogs
 
-- `IsDialogMessageW` consumes the mouse messages native child ComboBoxes need to open their drop-downs. In the Settings window, handle Tab and Enter explicitly instead of passing every message through it.
+- `IsDialogMessageW` consumes the mouse messages native child ComboBoxes need to open their drop-downs. In the Settings window, handle Tab, Enter, and Escape explicitly (letting Escape pass through when a ComboBox drop-down is open via `CB_GETDROPPEDSTATE`) instead of passing every message through it.
 - Route `WM_KEYDOWN` to the active Global Hotkey capture control before generic Tab/Enter focus movement; otherwise Tab moves focus while capture stays active and suppresses every Global Hotkey until another key cancels it.
 - `WM_KEYDOWN` alone never reports a modifier being let go, so route `WM_KEYUP`/`WM_SYSKEYUP` to the capture too and drop released modifiers from the tracked set; otherwise Ctrl released before K still yields Ctrl+K.
 

@@ -29,8 +29,8 @@ use platform::{
     hotkey_from_id, Effect, Event, Hotkey, NotifyKind, Platform, HOTKEYS_REGISTRY, HOTKEY_IDS,
 };
 use render_loop::{
-    spawn_render_thread, RenderFailure, WM_APP_PAUSE_INPUT, WM_APP_POINTER_MONITOR_CHANGED,
-    WM_APP_RESUME_INPUT,
+    spawn_render_thread, RenderFailure, WM_APP_OPEN_SETTINGS, WM_APP_PAUSE_INPUT,
+    WM_APP_POINTER_MONITOR_CHANGED, WM_APP_RESUME_INPUT,
 };
 use settings::{format_hotkey_spec, HotkeyMap, Settings, SoundPreset};
 use settings_dialog::{settings_wnd_proc, SettingsDialog, SettingsMessage};
@@ -40,7 +40,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Once, OnceLock};
 use std::thread::JoinHandle;
 use theme::{init_preferred_app_mode, notify_user, resolve_theme_mode, wide_text};
-use tray::{create_tray_icon, menu_action, TrayControls};
+use tray::{create_tray_icon, menu_action, tray_icon_opens_settings, TrayControls};
+use tray_icon::TrayIconEvent;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
@@ -67,6 +68,7 @@ enum InputEvent {
     LeftUp,
     RightEvent,
     PreviewClickSound(SoundPreset),
+    PreviewImpact(tap_effect::TapEffect, tap_effect::ImpactIntensity),
 }
 
 /// Whether the Overlay must pause: input is going to a window more elevated
@@ -496,6 +498,11 @@ impl Win32Platform {
                 self.pending.push_back(Event::Menu(action));
             }
         }
+        while let Ok(event) = TrayIconEvent::receiver().try_recv() {
+            if tray_icon_opens_settings(&event) {
+                self.pending.push_back(Event::OpenSettings);
+            }
+        }
         while let Ok(failure) = self.error_rx.try_recv() {
             log_failure(
                 &failure.message,
@@ -545,6 +552,11 @@ impl Platform for Win32Platform {
                     }
                 }
                 continue;
+            }
+
+            if self.msg.message == WM_APP_OPEN_SETTINGS {
+                self.collect_pending();
+                return Some(Event::OpenSettings);
             }
 
             // A DPI change forwarded from `settings_wnd_proc` or `wnd_proc`:
@@ -703,6 +715,13 @@ impl Platform for Win32Platform {
                     .send(InputEvent::PreviewClickSound(preset));
                 self.hook_ctx.wake();
             }
+            Effect::PreviewImpact(effect, intensity) => {
+                let _ = self
+                    .hook_ctx
+                    .input_tx
+                    .send(InputEvent::PreviewImpact(effect, intensity));
+                self.hook_ctx.wake();
+            }
             Effect::OpenSettings => {
                 let Some((class_name, instance)) = self.window_class else {
                     return;
@@ -751,6 +770,27 @@ impl Platform for Win32Platform {
 }
 
 pub(crate) const SINGLE_INSTANCE_MUTEX: &str = "Local\\TapTap_SingleInstance_Mutex";
+const OVERLAY_WINDOW_CLASS: PCWSTR = w!("TapTapOverlayWindowClass");
+const OVERLAY_WINDOW_TITLE: PCWSTR = w!("TapTapOverlay");
+
+/// Signals the already-running TapTap instance to open and focus Settings.
+/// Returns `false` only if the existing overlay window cannot be found yet.
+fn signal_existing_instance_to_open_settings() -> bool {
+    unsafe {
+        let Ok(existing) = FindWindowW(OVERLAY_WINDOW_CLASS, OVERLAY_WINDOW_TITLE) else {
+            return false;
+        };
+        if existing.0.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(existing, Some(&mut pid));
+        if pid != 0 {
+            let _ = AllowSetForegroundWindow(pid);
+        }
+        PostMessageW(existing, WM_APP_OPEN_SETTINGS, WPARAM(0), LPARAM(0)).is_ok()
+    }
+}
 
 fn main() {
     if let Some(name) = cursor::watchdog_name_from_args() {
@@ -765,7 +805,9 @@ fn main() {
 
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = CloseHandle(mutex);
-            notify_user(NotifyKind::Info, duplicate_launch_message());
+            if !signal_existing_instance_to_open_settings() {
+                notify_user(NotifyKind::Info, duplicate_launch_message());
+            }
             return;
         }
         mutex
@@ -787,7 +829,7 @@ fn main() {
 
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
-        let class_name: PCWSTR = w!("TapTapOverlayWindowClass");
+        let class_name: PCWSTR = OVERLAY_WINDOW_CLASS;
 
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -829,7 +871,7 @@ fn main() {
         let hwnd = CreateWindowExW(
             ex_style,
             class_name,
-            w!("TapTapOverlay"),
+            OVERLAY_WINDOW_TITLE,
             WS_POPUP | WS_VISIBLE,
             0,
             0,
@@ -1028,6 +1070,27 @@ mod tests {
         }
         for label in tray::menu_labels() {
             strings.push(("tray::menu_labels", label));
+        }
+        for state in [
+            overlay_state::OverlayStateSnapshot::default(),
+            overlay_state::OverlayStateSnapshot {
+                active: false,
+                ..Default::default()
+            },
+            overlay_state::OverlayStateSnapshot {
+                presentation: true,
+                ..Default::default()
+            },
+            overlay_state::OverlayStateSnapshot {
+                show_hand: false,
+                volume: 0,
+                ..Default::default()
+            },
+        ] {
+            strings.push((
+                "tray::format_tray_tooltip",
+                tray::format_tray_tooltip(state),
+            ));
         }
         for style in hand_art::HAND_STYLES {
             strings.push(("HAND_STYLES", style.label.to_string()));

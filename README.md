@@ -43,10 +43,10 @@ All five effects scatter in every direction, and Combo Heat grows their count, s
 - **Customizable hand size** — presets (75%, 100%, 135%, 175%) plus 10% steps, clamped to 50–200%.
 - **Hand styles** — Classic, Gingerbread, Kitsune, Ceramic, and Foam Finger, with the same geometry and hotspot.
 - **Robust failsafes** — restores the system cursors on exit, crash, or emergency termination.
-- **Single-instance enforcement** — a global OS mutex guarantees only one instance runs.
+- **Single-instance enforcement** — a global OS mutex guarantees only one instance runs; launching TapTap again focuses the running instance's Settings window.
 - **Per-monitor DPI scaling** — keeps the hand correctly sized on mixed-DPI displays.
 - **Persisted settings** — Show Hand, hand size, hand style, tap effect, impact intensity, click sound, and volume survive restarts.
-- **Settings window** — Windows 11-inspired four-card layout (**Hand**, **Tap Effect**, **Sound**, **Global Hotkeys**) with Light, Dark, and High Contrast Windows Themes, live system accent color, Windows 11 Mica backdrop (solid fallback on Windows 10), hover tooltips, and live previews.
+- **Settings window** — Windows 11-inspired compact two-column four-card layout (**Hand**, **Tap Effect**, **Sound**, **Global Hotkeys**) that fits standard laptop displays without clipping, with Light, Dark, and High Contrast Windows Themes, live system accent color, Windows 11 Mica backdrop (solid fallback on Windows 10), hover tooltips, `Escape` to close, and live visual/audio previews.
 
 ---
 
@@ -67,7 +67,7 @@ These are the default bindings; each can be changed in the Settings window.
 
 ## System Tray
 
-Right-click the tray icon to:
+Hover the tray icon to see the current Overlay State (Active/Inactive/Presentation Mode, Hand Style, Hand Size, Tap Effect, and Volume). Left-click the tray icon to open the Settings window directly, or right-click it to:
 
 - Toggle Active, Presentation Mode, and Show Hand.
 - Choose a hand size from the presets or the 10% increase/decrease items.

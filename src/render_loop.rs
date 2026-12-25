@@ -38,6 +38,9 @@ pub(crate) const WM_APP_RESUME_INPUT: u32 = WM_APP + 2;
 /// Posted when the pointer moves onto a different monitor while Presentation
 /// Mode is active, so the UI thread can move the status pill to follow it.
 pub(crate) const WM_APP_POINTER_MONITOR_CHANGED: u32 = WM_APP + 3;
+/// Posted by a second launch of `taptap.exe` to focus the running instance's
+/// Settings window instead of showing an "already running" modal.
+pub(crate) const WM_APP_OPEN_SETTINGS: u32 = WM_APP + 4;
 
 /// How long the render thread may block before it must wake again: the time
 /// left until the next topmost re-assert while the Overlay is active (so the
@@ -340,6 +343,12 @@ fn run_render_thread(
                     }
                     InputEvent::PreviewClickSound(preset) => {
                         audio.play_tap(0.0, preset, snapshot.volume);
+                    }
+                    InputEvent::PreviewImpact(effect, intensity) => {
+                        if snapshot.active {
+                            animator.tap(effect, intensity);
+                            force_topmost = true;
+                        }
                     }
                 }
             }

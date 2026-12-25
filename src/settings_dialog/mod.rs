@@ -464,7 +464,9 @@ impl SettingsDialog {
                             install_userdata_subclass(control, combo_hover_wnd_proc);
                         } else if spec.kind == ControlKind::Edit {
                             install_userdata_subclass(control, edit_mica_wnd_proc);
-                        } else if spec.kind == ControlKind::Static && !is_inside_any_card(spec.y) {
+                        } else if spec.kind == ControlKind::Static
+                            && !is_inside_any_card(spec.x, spec.y)
+                        {
                             outside_card_statics.push(control);
                         }
                         control
@@ -1142,6 +1144,12 @@ impl SettingsDialog {
         self.hwnd
     }
 
+    fn is_open_combo(&self, hwnd: HWND) -> bool {
+        (hwnd == self.style_combo || hwnd == self.sound_combo || hwnd == self.effect_combo)
+            && !hwnd.0.is_null()
+            && unsafe { SendMessageW(hwnd, CB_GETDROPPEDSTATE, WPARAM(0), LPARAM(0)).0 != 0 }
+    }
+
     /// Routes a UI-loop window message belonging to the Settings dialog,
     /// returning an `Event` when user interaction changes state.
     pub(crate) fn handle_message(&mut self, raw: MSG) -> SettingsMessage {
@@ -1284,8 +1292,16 @@ impl SettingsDialog {
             return SettingsMessage::Handled;
         }
 
-        if raw.message == WM_KEYDOWN && self.tab_order.contains(&raw.hwnd) {
+        if raw.message == WM_KEYDOWN
+            && (raw.hwnd == self.hwnd || self.tab_order.contains(&raw.hwnd))
+        {
             let vk = raw.wParam.0 as u32;
+            if vk == VK_ESCAPE.0 as u32 {
+                if self.is_open_combo(raw.hwnd) {
+                    return SettingsMessage::Ignored;
+                }
+                return SettingsMessage::Event(self.commit_and_close());
+            }
             if vk == VK_TAB.0 as u32 {
                 let reverse = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
                 self.advance_focus(reverse);
@@ -1586,19 +1602,15 @@ mod tests {
         assert_eq!(fold_capture_modifier(&mut mods, CaptureKey::Up(0x4B)), None);
     }
 
-    #[test]
-    pub(crate) fn capture_targets_are_the_hotkey_buttons_while_capturing() {
-        let target = HWND(0x1234 as *mut _);
-        let other = HWND(0x5678 as *mut _);
-        // Built by hand: this only decides which window a capture takes keys from.
-        let mut dialog = SettingsDialog {
+    fn dummy_dialog() -> SettingsDialog {
+        SettingsDialog {
             hwnd: HWND::default(),
             draft: Settings::default(),
             show_hand_toggle: HWND::default(),
             style_combo: HWND::default(),
             sound_combo: HWND::default(),
             effect_combo: HWND::default(),
-            hotkey_items: vec![(Hotkey::ToggleActive, target)],
+            hotkey_items: Vec::new(),
             tooltip: HWND::default(),
             controls: Vec::new(),
             child_hwnds: Vec::new(),
@@ -1613,7 +1625,16 @@ mod tests {
             fonts: SettingsFonts::default(),
             capturing: None,
             capture_mods: Modifiers::default(),
-        };
+        }
+    }
+
+    #[test]
+    pub(crate) fn capture_targets_are_the_hotkey_buttons_while_capturing() {
+        let target = HWND(0x1234 as *mut _);
+        let other = HWND(0x5678 as *mut _);
+        // Built by hand: this only decides which window a capture takes keys from.
+        let mut dialog = dummy_dialog();
+        dialog.hotkey_items.push((Hotkey::ToggleActive, target));
         // No capture in progress: no window owns the keys.
         assert!(!dialog.is_capture_target(target));
         dialog.capturing = Some(Hotkey::ToggleActive);
@@ -1966,9 +1987,9 @@ mod tests {
     }
 
     #[test]
-    fn card_sections_define_four_non_overlapping_sections_within_640x846() {
-        assert_eq!(SETTINGS_CLIENT_WIDTH, 640);
-        assert_eq!(SETTINGS_CLIENT_HEIGHT, 846);
+    fn card_sections_define_four_non_overlapping_sections_within_920x544() {
+        assert_eq!(SETTINGS_CLIENT_WIDTH, 920);
+        assert_eq!(SETTINGS_CLIENT_HEIGHT, 544);
         assert_eq!(CARD_SECTIONS.len(), 4);
 
         let expected = [
@@ -1990,6 +2011,18 @@ mod tests {
             assert!(section.card_x + section.card_width < SETTINGS_CLIENT_WIDTH);
             assert!(section.card_bottom() < SETTINGS_CLIENT_HEIGHT);
 
+            // Section header sits outside all cards in 2D even when another column's card shares its y.
+            assert!(
+                !is_inside_any_card(section.header_x, section.header_y),
+                "header '{}' must not be classified as inside a card",
+                section.title
+            );
+            assert!(
+                is_inside_any_card(section.card_x + 16, section.row_top(0) + 11),
+                "row label in '{}' must be classified as inside its card",
+                section.title
+            );
+
             let dividers: Vec<i32> = section.divider_ys().collect();
             assert_eq!(dividers.len(), rows - 1);
             for (idx, &div_y) in dividers.iter().enumerate() {
@@ -1998,24 +2031,55 @@ mod tests {
             }
         }
 
-        for pair in CARD_SECTIONS.windows(2) {
+        // No two card sections (including their headers) overlap in 2D.
+        for (i, a) in CARD_SECTIONS.iter().enumerate() {
+            for b in &CARD_SECTIONS[i + 1..] {
+                let overlaps = a.card_x < b.card_x + b.card_width
+                    && b.card_x < a.card_x + a.card_width
+                    && a.header_y < b.card_bottom()
+                    && b.header_y < a.card_bottom();
+                assert!(!overlaps, "section '{}' overlaps '{}'", a.title, b.title);
+            }
+        }
+
+        // Fits comfortably within standard laptop work areas at 100%, 125%, and 150% DPI
+        // (with ~40 logical px allowance for title bar and window frame).
+        for (label, work_w, work_h) in [
+            ("1366x768 @ 100%", 1366, 720),
+            ("1920x1080 @ 125%", 1536, 816),
+            ("1920x1080 @ 150%", 1280, 672),
+        ] {
             assert!(
-                pair[0].card_bottom() < pair[1].header_y,
-                "section '{}' overlaps '{}'",
-                pair[0].title,
-                pair[1].title
+                SETTINGS_CLIENT_WIDTH + 16 <= work_w,
+                "Settings width exceeds {label}"
+            );
+            assert!(
+                SETTINGS_CLIENT_HEIGHT + 44 <= work_h,
+                "Settings height exceeds {label}"
             );
         }
 
-        for dpi in [1.0f32, 1.5, 2.0] {
+        for dpi in [1.0f32, 1.25, 1.5, 2.0] {
             let scaled_w = (SETTINGS_CLIENT_WIDTH as f32 * dpi) as i32;
             let scaled_h = (SETTINGS_CLIENT_HEIGHT as f32 * dpi) as i32;
-            let mut prev_bottom = 0;
-            for section in &CARD_SECTIONS {
-                let rect = section.scaled_card_rect(dpi);
+            let rects: Vec<RECT> = CARD_SECTIONS
+                .iter()
+                .map(|section| section.scaled_card_rect(dpi))
+                .collect();
+            for rect in &rects {
                 assert!(rect.left >= 0 && rect.right <= scaled_w);
-                assert!(rect.top >= prev_bottom && rect.bottom <= scaled_h);
-                prev_bottom = rect.bottom;
+                assert!(rect.top >= 0 && rect.bottom <= scaled_h);
+            }
+            for i in 0..rects.len() {
+                for j in (i + 1)..rects.len() {
+                    let a = rects[i];
+                    let b = rects[j];
+                    let overlaps = a.left < b.right
+                        && b.left < a.right
+                        && a.top < b.bottom
+                        && b.top < a.bottom;
+                    assert!(!overlaps, "scaled cards {i} and {j} overlap at dpi {dpi}");
+                }
             }
         }
     }
@@ -2945,30 +3009,39 @@ mod tests {
     }
 
     #[test]
-    fn wm_hotkey_during_capture_finishes_instead_of_getting_stuck() {
-        let mut dialog = SettingsDialog {
-            hwnd: HWND::default(),
-            draft: Settings::default(),
-            show_hand_toggle: HWND::default(),
-            style_combo: HWND::default(),
-            sound_combo: HWND::default(),
-            effect_combo: HWND::default(),
-            hotkey_items: Vec::new(),
-            tooltip: HWND::default(),
-            controls: Vec::new(),
-            child_hwnds: Vec::new(),
-            tab_order: Vec::new(),
-            size_slider: HWND::default(),
-            volume_slider: HWND::default(),
-            intensity_slider: HWND::default(),
-            size_label: HWND::default(),
-            volume_label: HWND::default(),
-            intensity_label: HWND::default(),
-            warning: HWND::default(),
-            fonts: SettingsFonts::default(),
-            capturing: None,
-            capture_mods: Modifiers::default(),
+    fn escape_outside_capture_or_edit_closes_settings() {
+        let dialog_hwnd = HWND(0x2001 as *mut _);
+        let focus_ctrl = HWND(0x2002 as *mut _);
+        let mut dialog = dummy_dialog();
+        dialog.hwnd = dialog_hwnd;
+        dialog.tab_order = vec![focus_ctrl];
+
+        let esc_from_child = MSG {
+            hwnd: focus_ctrl,
+            message: WM_KEYDOWN,
+            wParam: WPARAM(VK_ESCAPE.0 as usize),
+            ..Default::default()
         };
+        assert!(matches!(
+            dialog.handle_message(esc_from_child),
+            SettingsMessage::Event(Event::SettingsChanged(_))
+        ));
+
+        let esc_from_dialog = MSG {
+            hwnd: dialog_hwnd,
+            message: WM_KEYDOWN,
+            wParam: WPARAM(VK_ESCAPE.0 as usize),
+            ..Default::default()
+        };
+        assert!(matches!(
+            dialog.handle_message(esc_from_dialog),
+            SettingsMessage::Event(Event::SettingsChanged(_))
+        ));
+    }
+
+    #[test]
+    fn wm_hotkey_during_capture_finishes_instead_of_getting_stuck() {
+        let mut dialog = dummy_dialog();
 
         // Outside capture, WM_HOTKEY is ignored by the dialog.
         let toggle_id = HOTKEYS_REGISTRY[0].id as usize;

@@ -69,6 +69,9 @@ pub struct OverlayState {
     /// Lock-free mirror of `snapshot.active` for the mouse hook, which runs for
     /// every mouse event system-wide and must not take the mutex on plain moves.
     active: AtomicBool,
+    /// Set when a Volume slider drag previews a new value so the release commit
+    /// plays one sample Click Sound even if `persist_baseline` was invalidated.
+    volume_preview_pending: AtomicBool,
     /// Bumped on every change so readers can cache the snapshot.
     generation: AtomicU64,
 }
@@ -84,6 +87,7 @@ impl OverlayState {
         let snapshot = OverlayStateSnapshot::default();
         Self {
             active: AtomicBool::new(snapshot.active),
+            volume_preview_pending: AtomicBool::new(false),
             snapshot: Mutex::new(snapshot),
             seen_failures: Mutex::new(HashSet::new()),
             persist_baseline: Mutex::new(None),
@@ -123,6 +127,16 @@ impl OverlayState {
             .persist_baseline
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
+    }
+
+    /// Records that a Volume slider drag previewed a different loudness.
+    pub fn note_volume_preview(&self) {
+        self.volume_preview_pending.store(true, Ordering::Relaxed);
+    }
+
+    /// Consumes and returns whether a Volume slider drag previewed a change.
+    pub fn take_volume_preview_pending(&self) -> bool {
+        self.volume_preview_pending.swap(false, Ordering::Relaxed)
     }
 
     /// Claim the duty to persist `settings`: returns them only if they differ

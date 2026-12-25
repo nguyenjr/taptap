@@ -210,10 +210,13 @@ pub(crate) fn control_tooltip_text(id: usize) -> Option<&'static str> {
     }
 }
 
-pub(super) fn is_inside_any_card(y: i32) -> bool {
-    CARD_SECTIONS
-        .iter()
-        .any(|section| y >= section.card_y && y < section.card_bottom())
+pub(super) fn is_inside_any_card(x: i32, y: i32) -> bool {
+    CARD_SECTIONS.iter().any(|section| {
+        x >= section.card_x
+            && x < section.card_x + section.card_width
+            && y >= section.card_y
+            && y < section.card_bottom()
+    })
 }
 
 /// The suggested window rectangle a `WM_DPICHANGED` carries in `lparam`, or
@@ -259,15 +262,17 @@ pub(crate) fn center_window_in_work_area(
     (x, y)
 }
 
-pub(crate) const SETTINGS_CLIENT_WIDTH: i32 = 640;
-pub(crate) const SETTINGS_CLIENT_HEIGHT: i32 = 846;
+pub(crate) const SETTINGS_CLIENT_WIDTH: i32 = 920;
+pub(crate) const SETTINGS_CLIENT_HEIGHT: i32 = 544;
 pub(crate) const CARD_CORNER_RADIUS: i32 = 8;
 pub(crate) const CARD_ROW_HEIGHT: i32 = 42;
-const CARD_X: i32 = 24;
-const CARD_WIDTH: i32 = 592;
-const HEADER_X: i32 = 26;
-const HEADER_WIDTH: i32 = 588;
+const LEFT_CARD_X: i32 = 24;
+const RIGHT_CARD_X: i32 = 468;
+const CARD_WIDTH: i32 = 428;
+const HEADER_INSET_X: i32 = 2;
+const HEADER_WIDTH: i32 = CARD_WIDTH - HEADER_INSET_X * 2;
 const HEADER_HEIGHT: i32 = 20;
+const FULL_CONTENT_WIDTH: i32 = SETTINGS_CLIENT_WIDTH - LEFT_CARD_X * 2;
 
 /// Single source of truth for one Settings card section's 96-DPI design
 /// geometry, shared between control placement and card painting.
@@ -286,14 +291,20 @@ pub(crate) struct CardSectionLayout {
 }
 
 impl CardSectionLayout {
-    const fn new(title: &'static str, header_y: i32, card_y: i32, row_count: usize) -> Self {
+    const fn new(
+        title: &'static str,
+        card_x: i32,
+        header_y: i32,
+        card_y: i32,
+        row_count: usize,
+    ) -> Self {
         Self {
             title,
-            header_x: HEADER_X,
+            header_x: card_x + HEADER_INSET_X,
             header_y,
             header_width: HEADER_WIDTH,
             header_height: HEADER_HEIGHT,
-            card_x: CARD_X,
+            card_x,
             card_y,
             card_width: CARD_WIDTH,
             row_height: CARD_ROW_HEIGHT,
@@ -331,10 +342,16 @@ impl CardSectionLayout {
 }
 
 pub(crate) const CARD_SECTIONS: [CardSectionLayout; 4] = [
-    CardSectionLayout::new("Hand", 60, 84, 3),
-    CardSectionLayout::new("Tap Effect", 222, 246, 2),
-    CardSectionLayout::new("Sound", 342, 366, 2),
-    CardSectionLayout::new("Global Hotkeys", 462, 486, HOTKEYS_REGISTRY.len()),
+    CardSectionLayout::new("Hand", LEFT_CARD_X, 60, 84, 3),
+    CardSectionLayout::new("Tap Effect", LEFT_CARD_X, 226, 250, 2),
+    CardSectionLayout::new("Sound", LEFT_CARD_X, 350, 374, 2),
+    CardSectionLayout::new(
+        "Global Hotkeys",
+        RIGHT_CARD_X,
+        60,
+        84,
+        HOTKEYS_REGISTRY.len(),
+    ),
 ];
 
 pub(crate) const ID_CLOSE: usize = 2001;
@@ -419,29 +436,33 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
         });
     };
 
-    const LABEL_X: i32 = 40;
-    const LABEL_W: i32 = 260;
+    const LABEL_X: i32 = LEFT_CARD_X + 16;
+    const LABEL_W: i32 = 136;
     const LABEL_H: i32 = 22;
     const LABEL_OFFSET_Y: i32 = 11;
-    const COMBO_X: i32 = 350;
-    const COMBO_W: i32 = 250;
+    const COMBO_X: i32 = 206;
+    const COMBO_W: i32 = 230;
     const COMBO_H: i32 = 28;
     const COMBO_OFFSET_Y: i32 = 7;
-    const SLIDER_X: i32 = 350;
-    const SLIDER_W: i32 = 188;
+    const SLIDER_X: i32 = 206;
+    const SLIDER_W: i32 = 168;
     const SLIDER_H: i32 = 24;
     const SLIDER_OFFSET_Y: i32 = 9;
-    const INTENSITY_SLIDER_W: i32 = 182;
-    const INTENSITY_LABEL_X: i32 = 540;
+    const INTENSITY_SLIDER_W: i32 = 162;
+    const INTENSITY_LABEL_X: i32 = 376;
     const INTENSITY_LABEL_W: i32 = 60;
-    const EDIT_X: i32 = 546;
+    const EDIT_X: i32 = 382;
     const EDIT_W: i32 = 54;
     const EDIT_H: i32 = 26;
     const EDIT_OFFSET_Y: i32 = 8;
-    const TOGGLE_X: i32 = 552;
+    const TOGGLE_X: i32 = 388;
     const TOGGLE_W: i32 = 48;
     const TOGGLE_H: i32 = 22;
     const TOGGLE_OFFSET_Y: i32 = 10;
+    const HOTKEY_LABEL_X: i32 = RIGHT_CARD_X + 16;
+    const HOTKEY_LABEL_W: i32 = 208;
+    const HOTKEY_BUTTON_X: i32 = 700;
+    const HOTKEY_BUTTON_W: i32 = 180;
 
     let edit_style = (ES_MULTILINE | ES_RIGHT | ES_AUTOHSCROLL) as u32;
     let combo_style = (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32;
@@ -450,9 +471,9 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
         ControlKind::Static,
         "Settings",
         SS_OWNERDRAW,
-        CARD_X,
+        LEFT_CARD_X,
         14,
-        CARD_WIDTH,
+        FULL_CONTENT_WIDTH,
         36,
         0,
         FontRole::Title,
@@ -713,9 +734,9 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
             ControlKind::Static,
             binding.plain_label(),
             SS_OWNERDRAW,
-            LABEL_X,
+            HOTKEY_LABEL_X,
             row + LABEL_OFFSET_Y,
-            360,
+            HOTKEY_LABEL_W,
             LABEL_H,
             0,
             FontRole::Body,
@@ -724,9 +745,9 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
             ControlKind::Button,
             "",
             BS_OWNERDRAW as u32,
-            420,
+            HOTKEY_BUTTON_X,
             row + 6,
-            180,
+            HOTKEY_BUTTON_W,
             30,
             ID_HOTKEY_BASE + index,
             FontRole::Body,
@@ -738,9 +759,9 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
         ControlKind::Static,
         "",
         SS_OWNERDRAW,
-        HEADER_X,
-        752,
-        HEADER_WIDTH,
+        LEFT_CARD_X + HEADER_INSET_X,
+        466,
+        FULL_CONTENT_WIDTH - HEADER_INSET_X * 2,
         22,
         ID_WARNING,
         FontRole::Body,
@@ -749,8 +770,8 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
         ControlKind::Button,
         "Restore defaults",
         BS_OWNERDRAW as u32,
-        CARD_X,
-        798,
+        LEFT_CARD_X,
+        496,
         136,
         32,
         ID_RESTORE_DEFAULTS,
@@ -760,8 +781,8 @@ pub(crate) fn settings_control_specs() -> Vec<ControlSpec> {
         ControlKind::Button,
         "Close",
         BS_OWNERDRAW as u32,
-        520,
-        798,
+        RIGHT_CARD_X + CARD_WIDTH - 96,
+        496,
         96,
         32,
         ID_CLOSE,
