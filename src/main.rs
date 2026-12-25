@@ -29,14 +29,14 @@ use platform::{
     hotkey_from_id, Effect, Event, Hotkey, NotifyKind, Platform, HOTKEYS_REGISTRY, HOTKEY_IDS,
 };
 use render_loop::{
-    spawn_render_thread, RenderFailure, WM_APP_OPEN_SETTINGS, WM_APP_PAUSE_INPUT,
+    reassert_topmost, spawn_render_thread, RenderFailure, WM_APP_OPEN_SETTINGS, WM_APP_PAUSE_INPUT,
     WM_APP_POINTER_MONITOR_CHANGED, WM_APP_RESUME_INPUT,
 };
 use settings::{format_hotkey_spec, HotkeyMap, Settings, SoundPreset};
 use settings_dialog::{settings_wnd_proc, SettingsDialog, SettingsMessage};
 use status_window::StatusWindow;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::sync::{Arc, Once, OnceLock};
 use std::thread::JoinHandle;
 use theme::{init_preferred_app_mode, notify_user, resolve_theme_mode, wide_text};
@@ -54,6 +54,7 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -192,6 +193,8 @@ static HOOK_STATE: OnceLock<Arc<HookContext>> = OnceLock::new();
 // Win32/UI-thread facts stay statics here, not in the state modules.
 static HOTKEY_CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static PRESENTATION_HOTKEY_REGISTERED: AtomicBool = AtomicBool::new(true);
+static OVERLAY_HWND: AtomicIsize = AtomicIsize::new(0);
+static INPUT_PAUSED: AtomicBool = AtomicBool::new(false);
 static COMMON_CONTROLS: Once = Once::new();
 
 impl HookContext {
@@ -386,6 +389,75 @@ fn register_hotkeys(map: HotkeyMap) -> Vec<String> {
     failures
 }
 
+/// Whether a system WinEvent should immediately re-assert topmost z-order
+/// for the Overlay on the UI thread. Only low-frequency system menu-popup and
+/// foreground events are handled — never `EVENT_OBJECT_*`.
+fn should_reassert_topmost_on_win_event(
+    event: u32,
+    overlay_active: bool,
+    input_paused: bool,
+) -> bool {
+    overlay_active
+        && !input_paused
+        && matches!(event, EVENT_SYSTEM_MENUPOPUPSTART | EVENT_SYSTEM_FOREGROUND)
+}
+
+unsafe extern "system" fn win_event_proc(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    _hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _id_event_thread: u32,
+    _dwms_event_time: u32,
+) {
+    let active = HOOK_STATE.get().is_some_and(|ctx| ctx.state.active());
+    let paused = INPUT_PAUSED.load(Ordering::Relaxed);
+    if !should_reassert_topmost_on_win_event(event, active, paused) {
+        return;
+    }
+    let raw = OVERLAY_HWND.load(Ordering::Acquire);
+    if raw != 0 {
+        reassert_topmost(HWND(raw as *mut _));
+    }
+}
+
+struct WinEventHookGuard(HWINEVENTHOOK);
+
+impl Drop for WinEventHookGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = UnhookWinEvent(self.0);
+        }
+    }
+}
+
+fn install_topmost_win_event_hooks() -> Vec<WinEventHookGuard> {
+    let mut guards = Vec::with_capacity(2);
+    for event in [EVENT_SYSTEM_MENUPOPUPSTART, EVENT_SYSTEM_FOREGROUND] {
+        let hook = unsafe {
+            SetWinEventHook(
+                event,
+                event,
+                None,
+                Some(win_event_proc),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        if hook.is_invalid() {
+            let _ = record_failure(
+                "Could not install a system menu hook.",
+                &format!("SetWinEventHook(0x{event:04x}) returned null"),
+            );
+        } else {
+            guards.push(WinEventHookGuard(hook));
+        }
+    }
+    guards
+}
+
 struct HookGuard(HHOOK);
 
 impl Drop for HookGuard {
@@ -413,6 +485,7 @@ struct Win32Platform {
     window_class: Option<(PCWSTR, HINSTANCE)>,
     settings_dialog: Option<SettingsDialog>,
     hook: Option<HookGuard>,
+    win_event_hooks: Vec<WinEventHookGuard>,
     render_thread: Option<JoinHandle<()>>,
 }
 
@@ -430,6 +503,8 @@ impl Win32Platform {
         let (error_tx, error_rx) = unbounded::<RenderFailure>();
         let hook_ctx = Arc::new(HookContext::new(state.clone(), input_tx, initial_cursor));
         let _ = HOOK_STATE.set(hook_ctx.clone());
+        OVERLAY_HWND.store(hwnd.0 as isize, Ordering::Release);
+        INPUT_PAUSED.store(false, Ordering::Relaxed);
 
         let pending = VecDeque::new();
 
@@ -450,6 +525,7 @@ impl Win32Platform {
             window_class,
             settings_dialog: None,
             hook: None,
+            win_event_hooks: Vec::new(),
             render_thread: None,
         }
     }
@@ -462,6 +538,7 @@ impl Win32Platform {
             return;
         }
         self.input_paused = paused;
+        INPUT_PAUSED.store(paused, Ordering::Relaxed);
         let snapshot = self.state.snapshot();
         unsafe {
             if paused {
@@ -638,8 +715,12 @@ impl Platform for Win32Platform {
                         ));
                     }
                 }
+                self.win_event_hooks = install_topmost_win_event_hooks();
             },
-            Effect::RemoveMouseHook => self.hook = None,
+            Effect::RemoveMouseHook => {
+                self.hook = None;
+                self.win_event_hooks.clear();
+            }
             Effect::StartRenderThread => {
                 let handle = spawn_render_thread(
                     self.hwnd.0 as isize,
@@ -937,6 +1018,45 @@ mod tests {
     #[test]
     fn duplicate_launch_message_names_the_running_instance() {
         assert!(duplicate_launch_message().contains("already running"));
+    }
+
+    #[test]
+    fn win_event_topmost_reassert_fires_only_for_menu_and_foreground_when_active() {
+        assert!(should_reassert_topmost_on_win_event(
+            EVENT_SYSTEM_MENUPOPUPSTART,
+            true,
+            false
+        ));
+        assert!(should_reassert_topmost_on_win_event(
+            EVENT_SYSTEM_FOREGROUND,
+            true,
+            false
+        ));
+        assert!(!should_reassert_topmost_on_win_event(
+            EVENT_OBJECT_SHOW,
+            true,
+            false
+        ));
+        assert!(!should_reassert_topmost_on_win_event(
+            EVENT_SYSTEM_MENUPOPUPEND,
+            true,
+            false
+        ));
+        assert!(!should_reassert_topmost_on_win_event(
+            EVENT_SYSTEM_MENUPOPUPSTART,
+            false,
+            false
+        ));
+        assert!(!should_reassert_topmost_on_win_event(
+            EVENT_SYSTEM_MENUPOPUPSTART,
+            true,
+            true
+        ));
+        assert!(!should_reassert_topmost_on_win_event(
+            EVENT_SYSTEM_FOREGROUND,
+            true,
+            true
+        ));
     }
 
     #[test]

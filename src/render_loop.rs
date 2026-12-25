@@ -25,6 +25,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// How often `HWND_TOPMOST` is re-asserted while the Overlay is active, at most.
 pub(crate) const TOPMOST_PERIOD: Duration = Duration::from_secs(1);
 
+/// Bounded follow-up offsets after a right-click so custom popups that do not
+/// emit `EVENT_SYSTEM_MENUPOPUPSTART` still stay behind the Overlay without
+/// waiting for `TOPMOST_PERIOD`.
+pub(crate) const RIGHT_CLICK_TOPMOST_FOLLOWUPS: [Duration; 3] = [
+    Duration::from_millis(30),
+    Duration::from_millis(100),
+    Duration::from_millis(250),
+];
+
 /// Safety timeout on the otherwise infinite idle wait: even a missed wake
 /// self-heals within about a second instead of freezing the Overlay.
 pub(crate) const IDLE_BACKSTOP: Duration = Duration::from_secs(1);
@@ -42,20 +51,84 @@ pub(crate) const WM_APP_POINTER_MONITOR_CHANGED: u32 = WM_APP + 3;
 /// Settings window instead of showing an "already running" modal.
 pub(crate) const WM_APP_OPEN_SETTINGS: u32 = WM_APP + 4;
 
-/// How long the render thread may block before it must wake again: the time
-/// left until the next topmost re-assert while the Overlay is active (so the
-/// re-assert also happens while blocked), never longer than the idle backstop.
-pub(crate) fn blocking_timeout(active: bool, since_topmost: Option<Duration>) -> Duration {
-    if !active {
-        return IDLE_BACKSTOP;
+/// Deterministic scheduler for topmost re-assertions: combines the 1-second
+/// periodic upkeep with a bounded post-right-click follow-up sequence.
+#[derive(Default)]
+pub(crate) struct TopmostSchedule {
+    last_asserted: Option<Instant>,
+    followups: [Option<Instant>; RIGHT_CLICK_TOPMOST_FOLLOWUPS.len()],
+}
+
+impl TopmostSchedule {
+    pub(crate) fn new() -> Self {
+        Self::default()
     }
-    let remaining =
-        since_topmost.map_or(Duration::ZERO, |since| TOPMOST_PERIOD.saturating_sub(since));
-    remaining.min(IDLE_BACKSTOP)
+
+    /// Arms (or re-arms) the bounded post-right-click follow-up deadlines.
+    /// Does not stamp `last_asserted`, so pending follow-ups are never
+    /// suppressed by a premature pre-menu assertion.
+    pub(crate) fn arm_right_click(&mut self, now: Instant) {
+        for (slot, offset) in self.followups.iter_mut().zip(RIGHT_CLICK_TOPMOST_FOLLOWUPS) {
+            *slot = Some(now + offset);
+        }
+    }
+
+    /// Records that topmost was just asserted at `now`, clearing any follow-up
+    /// deadlines that have been reached while keeping future ones armed.
+    pub(crate) fn on_asserted(&mut self, now: Instant) {
+        self.last_asserted = Some(now);
+        for slot in &mut self.followups {
+            if slot.is_some_and(|deadline| deadline <= now) {
+                *slot = None;
+            }
+        }
+    }
+
+    /// Whether topmost should be asserted right now.
+    pub(crate) fn is_due(&self, active: bool, now: Instant) -> bool {
+        if !active {
+            return false;
+        }
+        if self.next_followup().is_some_and(|deadline| now >= deadline) {
+            return true;
+        }
+        self.last_asserted
+            .is_none_or(|at| now.saturating_duration_since(at) >= TOPMOST_PERIOD)
+    }
+
+    /// How long the render thread may block before waking for the next topmost
+    /// deadline, never longer than `IDLE_BACKSTOP`.
+    pub(crate) fn blocking_timeout(&self, active: bool, now: Instant) -> Duration {
+        if !active {
+            return IDLE_BACKSTOP;
+        }
+        let periodic = self.last_asserted.map_or(Duration::ZERO, |at| {
+            TOPMOST_PERIOD.saturating_sub(now.saturating_duration_since(at))
+        });
+        let next = self
+            .next_followup()
+            .map(|deadline| deadline.saturating_duration_since(now))
+            .map_or(periodic, |delay| periodic.min(delay));
+        next.min(IDLE_BACKSTOP)
+    }
+
+    fn next_followup(&self) -> Option<Instant> {
+        self.followups.iter().flatten().copied().next()
+    }
+}
+
+/// Converts a wait duration to milliseconds for `WaitForSingleObject`, rounding
+/// any non-zero duration up to at least 1 ms so timed-out waits do not wake
+/// slightly before their deadline and spin.
+fn timeout_millis(duration: Duration) -> u32 {
+    duration
+        .as_nanos()
+        .div_ceil(1_000_000)
+        .min(u32::MAX as u128) as u32
 }
 
 /// Keeps the Overlay window above everything else.
-fn reassert_topmost(hwnd: HWND) {
+pub(crate) fn reassert_topmost(hwnd: HWND) {
     unsafe {
         let _ = SetWindowPos(
             hwnd,
@@ -69,11 +142,10 @@ fn reassert_topmost(hwnd: HWND) {
     }
 }
 
-/// Re-asserts topmost and records when it happened, so the next re-assert is
-/// due one `TOPMOST_PERIOD` later.
-fn assert_topmost(hwnd: HWND, last_topmost: &mut Option<Instant>, now: Instant) {
-    *last_topmost = Some(now);
+/// Re-asserts topmost and updates the schedule so the next deadline advances.
+fn assert_topmost(hwnd: HWND, schedule: &mut TopmostSchedule, now: Instant) {
     reassert_topmost(hwnd);
+    schedule.on_asserted(now);
 }
 
 /// What the render loop should do next.
@@ -315,7 +387,7 @@ fn run_render_thread(
         let mut last_present_position: Option<(i32, i32)> = None;
         let mut last_snapshot: Option<OverlayStateSnapshot> = None;
         let mut last_dpi: Option<(HMONITOR, f32)> = None;
-        let mut last_topmost: Option<Instant> = None;
+        let mut topmost = TopmostSchedule::new();
         let mut last_heat_tick = Instant::now();
         let mut snapshot_cache = SnapshotCache::new(&ctx.state);
         let self_elevated = process_is_elevated(GetCurrentProcessId()).unwrap_or(false);
@@ -339,7 +411,7 @@ fn run_render_thread(
                         force_topmost = true;
                     }
                     InputEvent::RightEvent => {
-                        force_topmost = true;
+                        topmost.arm_right_click(now);
                     }
                     InputEvent::PreviewClickSound(preset) => {
                         audio.play_tap(0.0, preset, snapshot.volume);
@@ -384,24 +456,21 @@ fn run_render_thread(
                 };
 
             // Topmost on input happens at once, even when the paint is paced;
-            // otherwise it is re-asserted at most once per second while active.
-            if snapshot.active && !input_paused && force_topmost {
-                assert_topmost(hwnd, &mut last_topmost, now);
+            // otherwise it is driven by `TopmostSchedule` (1 s idle cadence
+            // plus bounded post-right-click follow-ups).
+            let overlay_active = snapshot.active && !input_paused;
+            if overlay_active && force_topmost {
+                assert_topmost(hwnd, &mut topmost, now);
             }
 
-            match frame_decision(
-                snapshot.active && !input_paused,
-                animating,
-                changed,
-                painted,
-            ) {
+            match frame_decision(overlay_active, animating, changed, painted) {
                 FrameDecision::WaitForWake => {
                     // Nothing to draw: block until the wake event signals.
                     // Every path that can change what is drawn signals it, so
                     // no wake is missed; the backstop only guards against a
                     // bug in one of those paths. While active, the wait is
-                    // bounded by the remaining topmost period so the re-assert
-                    // still happens while blocked.
+                    // bounded by the next topmost deadline so re-asserts still
+                    // happen while blocked.
                     summarize_profile(&mut profiler);
                     // The loop is about to block: flush a partial batch so a
                     // short run still logs a summary, and drop the interval
@@ -409,13 +478,12 @@ fn run_render_thread(
                     // painted frames rather than the idle gap.
                     flush_profile(&mut profiler);
                     last_paint = None;
-                    let since_topmost = last_topmost.map(|at| now.saturating_duration_since(at));
-                    let timeout = blocking_timeout(snapshot.active && !input_paused, since_topmost);
-                    let signaled = ctx.wait_for_wake(timeout.as_millis() as u32);
-                    // A timed-out wait while active means the topmost period
+                    let timeout = topmost.blocking_timeout(overlay_active, now);
+                    let signaled = ctx.wait_for_wake(timeout_millis(timeout));
+                    // A timed-out wait while active means a topmost deadline
                     // elapsed during it: re-assert it now.
-                    if !signaled && snapshot.active && !input_paused {
-                        assert_topmost(hwnd, &mut last_topmost, Instant::now());
+                    if !signaled && overlay_active {
+                        assert_topmost(hwnd, &mut topmost, Instant::now());
                     }
                     // Reset the animation clock so the next step uses a
                     // sensible dt, however long the wait was.
@@ -425,10 +493,9 @@ fn run_render_thread(
                 FrameDecision::Paint => {}
             }
 
-            // At most once per second while painting.
-            let topmost_due = last_topmost.is_none_or(|since| since.elapsed() >= TOPMOST_PERIOD);
-            if topmost_due {
-                assert_topmost(hwnd, &mut last_topmost, now);
+            // Re-assert when a periodic or post-right-click deadline is due.
+            if topmost.is_due(overlay_active, now) {
+                assert_topmost(hwnd, &mut topmost, now);
             }
 
             // A frame is due. Advance the animation to now, then draw it.
@@ -615,35 +682,137 @@ mod tests {
 
     #[test]
     fn an_inactive_overlay_waits_with_the_backstop_timeout() {
+        let t0 = Instant::now();
+        let mut schedule = TopmostSchedule::new();
         assert_eq!(
             frame_decision(false, true, true, true),
             FrameDecision::WaitForWake
         );
-        assert_eq!(blocking_timeout(false, None), IDLE_BACKSTOP);
+        assert!(!schedule.is_due(false, t0));
+        assert_eq!(schedule.blocking_timeout(false, t0), IDLE_BACKSTOP);
+
+        schedule.on_asserted(t0);
+        schedule.arm_right_click(t0);
+        assert!(!schedule.is_due(false, t0 + Duration::from_millis(50)));
         assert_eq!(
-            blocking_timeout(false, Some(Duration::from_millis(900))),
+            schedule.blocking_timeout(false, t0 + Duration::from_millis(50)),
             IDLE_BACKSTOP
         );
     }
 
     #[test]
     fn an_active_overlay_wakes_in_time_to_reassert_topmost() {
-        // Fresh topmost: block for the remaining period, still bounded by the backstop.
-        assert_eq!(blocking_timeout(true, Some(Duration::ZERO)), TOPMOST_PERIOD);
+        let t0 = Instant::now();
+        let mut schedule = TopmostSchedule::new();
+        // Never asserted: due at once.
+        assert!(schedule.is_due(true, t0));
+        assert_eq!(schedule.blocking_timeout(true, t0), Duration::ZERO);
+
+        // Fresh topmost: block for the remaining period, bounded by the backstop.
+        schedule.on_asserted(t0);
+        assert!(!schedule.is_due(true, t0));
+        assert_eq!(schedule.blocking_timeout(true, t0), TOPMOST_PERIOD);
         assert_eq!(
-            blocking_timeout(true, Some(Duration::from_millis(400))),
+            schedule.blocking_timeout(true, t0 + Duration::from_millis(400)),
             Duration::from_millis(600)
         );
-        // Overdue (or never asserted): wake at once to re-assert it.
+
+        // Overdue: due at once.
+        assert!(schedule.is_due(true, t0 + Duration::from_secs(2)));
         assert_eq!(
-            blocking_timeout(true, Some(Duration::from_secs(2))),
+            schedule.blocking_timeout(true, t0 + Duration::from_secs(2)),
             Duration::ZERO
         );
-        assert_eq!(blocking_timeout(true, None), Duration::ZERO);
+
         // Never waits longer than the backstop.
         for age in [0, 250, 999, 1000, 5000] {
-            assert!(blocking_timeout(true, Some(Duration::from_millis(age))) <= IDLE_BACKSTOP);
+            assert!(
+                schedule.blocking_timeout(true, t0 + Duration::from_millis(age)) <= IDLE_BACKSTOP
+            );
         }
+    }
+
+    #[test]
+    fn right_click_arms_bounded_followups_then_returns_to_idle_cadence() {
+        let t0 = Instant::now();
+        let mut schedule = TopmostSchedule::new();
+        schedule.on_asserted(t0);
+
+        schedule.arm_right_click(t0);
+        assert!(!schedule.is_due(true, t0));
+        assert_eq!(
+            schedule.blocking_timeout(true, t0),
+            Duration::from_millis(30)
+        );
+
+        // First follow-up at +30 ms.
+        let t1 = t0 + Duration::from_millis(30);
+        assert!(schedule.is_due(true, t1));
+        schedule.on_asserted(t1);
+        assert!(!schedule.is_due(true, t1));
+        assert_eq!(
+            schedule.blocking_timeout(true, t1),
+            Duration::from_millis(70)
+        );
+
+        // Second follow-up at +100 ms.
+        let t2 = t0 + Duration::from_millis(100);
+        assert!(schedule.is_due(true, t2));
+        schedule.on_asserted(t2);
+        assert_eq!(
+            schedule.blocking_timeout(true, t2),
+            Duration::from_millis(150)
+        );
+
+        // Third follow-up at +250 ms; after it fires, idle cadence is 1 s.
+        let t3 = t0 + Duration::from_millis(250);
+        assert!(schedule.is_due(true, t3));
+        schedule.on_asserted(t3);
+        assert!(!schedule.is_due(true, t3));
+        assert_eq!(schedule.blocking_timeout(true, t3), TOPMOST_PERIOD);
+    }
+
+    #[test]
+    fn unrelated_assert_does_not_suppress_pending_right_click_followups() {
+        let t0 = Instant::now();
+        let mut schedule = TopmostSchedule::new();
+        schedule.on_asserted(t0);
+        schedule.arm_right_click(t0);
+
+        // An immediate tap or assert at +10 ms must leave all follow-ups armed.
+        let t_tap = t0 + Duration::from_millis(10);
+        schedule.on_asserted(t_tap);
+        assert_eq!(
+            schedule.blocking_timeout(true, t_tap),
+            Duration::from_millis(20)
+        );
+        assert!(schedule.is_due(true, t0 + Duration::from_millis(30)));
+    }
+
+    #[test]
+    fn rapid_right_clicks_rearm_followups_without_accumulating() {
+        let t0 = Instant::now();
+        let mut schedule = TopmostSchedule::new();
+        schedule.on_asserted(t0);
+        schedule.arm_right_click(t0);
+
+        // A second right-click at +20 ms shifts the schedule to +50, +120, +270 ms.
+        let t_second = t0 + Duration::from_millis(20);
+        schedule.arm_right_click(t_second);
+        assert_eq!(
+            schedule.blocking_timeout(true, t_second),
+            Duration::from_millis(30)
+        );
+        assert!(!schedule.is_due(true, t0 + Duration::from_millis(30)));
+        assert!(schedule.is_due(true, t0 + Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn timeout_millis_rounds_non_zero_submillisecond_durations_up() {
+        assert_eq!(timeout_millis(Duration::ZERO), 0);
+        assert_eq!(timeout_millis(Duration::from_micros(1)), 1);
+        assert_eq!(timeout_millis(Duration::from_micros(29_500)), 30);
+        assert_eq!(timeout_millis(Duration::from_millis(1000)), 1000);
     }
 
     #[test]
