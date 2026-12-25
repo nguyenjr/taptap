@@ -29,31 +29,32 @@ use platform::{
     hotkey_from_id, Effect, Event, Hotkey, NotifyKind, Platform, HOTKEYS_REGISTRY, HOTKEY_IDS,
 };
 use render_loop::{
-    spawn_render_thread, RenderFailure, WM_APP_OPEN_SETTINGS, WM_APP_PAUSE_INPUT,
+    reassert_topmost, spawn_render_thread, RenderFailure, WM_APP_OPEN_SETTINGS, WM_APP_PAUSE_INPUT,
     WM_APP_POINTER_MONITOR_CHANGED, WM_APP_RESUME_INPUT,
 };
 use settings::{format_hotkey_spec, HotkeyMap, Settings, SoundPreset};
 use settings_dialog::{settings_wnd_proc, SettingsDialog, SettingsMessage};
 use status_window::StatusWindow;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::sync::{Arc, Once, OnceLock};
 use std::thread::JoinHandle;
 use theme::{init_preferred_app_mode, notify_user, resolve_theme_mode, wide_text};
 use tray::{create_tray_icon, menu_action, tray_icon_opens_settings, TrayControls};
 use tray_icon::TrayIconEvent;
-use windows::core::{w, PCWSTR};
+use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
-    POINT, WAIT_OBJECT_0, WPARAM,
+    CloseHandle, GetLastError, BOOL, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM,
+    LRESULT, POINT, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, OpenProcess, OpenProcessToken, SetEvent, WaitForSingleObject,
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -71,14 +72,51 @@ enum InputEvent {
     PreviewImpact(tap_effect::TapEffect, tap_effect::ImpactIntensity),
 }
 
-/// Whether the Overlay must pause: input is going to a window more elevated
-/// than this process, where Windows does not deliver low-level hook events.
-fn pause_input(foreground_elevated: bool, self_elevated: bool) -> bool {
-    foreground_elevated && !self_elevated
+struct ForegroundPauseInput {
+    foreground_elevated: bool,
+    self_elevated: bool,
+    foreground_above_overlay: bool,
 }
 
-/// Caches the elevation of the current foreground window, re-querying its
-/// token only when the foreground window changes.
+/// Whether the Overlay must pause: either input is going to a window more
+/// elevated than this process (where Windows does not deliver low-level hook
+/// events), or the foreground window sits in a higher Windows Z-order band
+/// above the Overlay (such as Start Menu, Search, or Quick Settings) that DWM
+/// always composites on top of normal `HWND_TOPMOST` windows.
+fn pause_input(input: ForegroundPauseInput) -> bool {
+    (input.foreground_elevated && !input.self_elevated) || input.foreground_above_overlay
+}
+
+/// Desktop Z-order band (`ZBID_DESKTOP`); normal `HWND_TOPMOST` windows live
+/// here, while Windows Shell surfaces (Start Menu, Search, Quick Settings,
+/// Notification Center, Jump Lists) live in higher bands (`> 1`).
+const ZBID_DESKTOP: u32 = 1;
+
+/// Whether a resolved Z-order band sits above normal desktop windows.
+fn is_higher_zorder_band(band: Option<u32>) -> bool {
+    band.is_some_and(|b| b > ZBID_DESKTOP)
+}
+
+/// Queries the Windows Z-order band (`GetWindowBand` from `user32.dll`).
+/// `GetWindow(..., GW_HWNDPREV)` skips `CoreWindow` immersive bands for
+/// non-uiAccess processes, whereas `GetWindowBand` reports them directly.
+fn window_band(hwnd: HWND) -> Option<u32> {
+    type GetWindowBandFn = unsafe extern "system" fn(HWND, *mut u32) -> BOOL;
+    static GET_WINDOW_BAND: OnceLock<Option<GetWindowBandFn>> = OnceLock::new();
+    let func = (*GET_WINDOW_BAND.get_or_init(|| unsafe {
+        let module = GetModuleHandleW(w!("user32.dll")).ok()?;
+        let proc = GetProcAddress(module, s!("GetWindowBand"))?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            GetWindowBandFn,
+        >(proc))
+    }))?;
+    let mut band = 0u32;
+    unsafe { (func)(hwnd, &mut band).as_bool().then_some(band) }
+}
+
+/// Caches whether the current foreground window requires pausing the Overlay,
+/// re-querying elevation and Z-order band only when the foreground window changes.
 struct ForegroundWatch {
     cached: Option<(isize, bool)>,
 }
@@ -88,19 +126,20 @@ impl ForegroundWatch {
         Self { cached: None }
     }
 
-    fn should_pause(&mut self, self_elevated: bool) -> bool {
-        pause_input(self.foreground_elevated(), self_elevated)
-    }
-
-    fn foreground_elevated(&mut self) -> bool {
+    fn should_pause(&mut self, self_elevated: bool, overlay_active: bool) -> bool {
+        if !overlay_active {
+            self.cached = None;
+            return false;
+        }
         let hwnd = unsafe { GetForegroundWindow() };
         if hwnd.is_invalid() {
+            self.cached = None;
             return false;
         }
         let raw = hwnd.0 as isize;
-        if let Some((cached, elevated)) = self.cached {
+        if let Some((cached, paused)) = self.cached {
             if cached == raw {
-                return elevated;
+                return paused;
             }
         }
         let elevated = unsafe {
@@ -108,8 +147,14 @@ impl ForegroundWatch {
             GetWindowThreadProcessId(hwnd, Some(&mut process_id));
             process_is_elevated(process_id).unwrap_or(true)
         };
-        self.cached = Some((raw, elevated));
-        elevated
+        let above_overlay = is_higher_zorder_band(window_band(hwnd));
+        let paused = pause_input(ForegroundPauseInput {
+            foreground_elevated: elevated,
+            self_elevated,
+            foreground_above_overlay: above_overlay,
+        });
+        self.cached = Some((raw, paused));
+        paused
     }
 }
 
@@ -192,6 +237,8 @@ static HOOK_STATE: OnceLock<Arc<HookContext>> = OnceLock::new();
 // Win32/UI-thread facts stay statics here, not in the state modules.
 static HOTKEY_CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static PRESENTATION_HOTKEY_REGISTERED: AtomicBool = AtomicBool::new(true);
+static OVERLAY_HWND: AtomicIsize = AtomicIsize::new(0);
+static INPUT_PAUSED: AtomicBool = AtomicBool::new(false);
 static COMMON_CONTROLS: Once = Once::new();
 
 impl HookContext {
@@ -386,6 +433,87 @@ fn register_hotkeys(map: HotkeyMap) -> Vec<String> {
     failures
 }
 
+const SYSTEM_WIN_EVENTS: [u32; 2] = [EVENT_SYSTEM_MENUPOPUPSTART, EVENT_SYSTEM_FOREGROUND];
+
+/// Whether a system WinEvent should immediately re-assert topmost z-order
+/// for the Overlay on the UI thread. Only low-frequency system menu-popup and
+/// foreground events are handled — never `EVENT_OBJECT_*`.
+fn should_reassert_topmost_on_win_event(
+    event: u32,
+    overlay_active: bool,
+    input_paused: bool,
+) -> bool {
+    overlay_active && !input_paused && SYSTEM_WIN_EVENTS.contains(&event)
+}
+
+unsafe extern "system" fn win_event_proc(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _id_event_thread: u32,
+    _dwms_event_time: u32,
+) {
+    let Some(ctx) = HOOK_STATE.get() else {
+        return;
+    };
+    let active = ctx.state.active();
+    // Wake the render thread on foreground switches even while paused so
+    // `ForegroundWatch` pauses/resumes immediately for keyboard-opened shell
+    // windows (Start Menu, Task Manager) without waiting for the idle timeout.
+    if event == EVENT_SYSTEM_FOREGROUND && active {
+        ctx.wake();
+    }
+    let paused = INPUT_PAUSED.load(Ordering::Relaxed);
+    if !should_reassert_topmost_on_win_event(event, active, paused) {
+        return;
+    }
+    if event == EVENT_SYSTEM_FOREGROUND && is_higher_zorder_band(window_band(hwnd)) {
+        return;
+    }
+    let raw = OVERLAY_HWND.load(Ordering::Acquire);
+    if raw != 0 {
+        reassert_topmost(HWND(raw as *mut _));
+    }
+}
+
+struct WinEventHookGuard(HWINEVENTHOOK);
+
+impl Drop for WinEventHookGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = UnhookWinEvent(self.0);
+        }
+    }
+}
+
+fn install_system_win_event_hooks() -> Vec<WinEventHookGuard> {
+    let mut guards = Vec::with_capacity(SYSTEM_WIN_EVENTS.len());
+    for event in SYSTEM_WIN_EVENTS {
+        let hook = unsafe {
+            SetWinEventHook(
+                event,
+                event,
+                None,
+                Some(win_event_proc),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        if hook.is_invalid() {
+            let _ = record_failure(
+                "Could not install a system event hook.",
+                &format!("SetWinEventHook(0x{event:04x}) returned null"),
+            );
+        } else {
+            guards.push(WinEventHookGuard(hook));
+        }
+    }
+    guards
+}
+
 struct HookGuard(HHOOK);
 
 impl Drop for HookGuard {
@@ -408,11 +536,11 @@ struct Win32Platform {
     error_tx: Sender<RenderFailure>,
     startup_failures: Vec<String>,
     started: bool,
-    input_paused: bool,
     status: Option<StatusWindow>,
     window_class: Option<(PCWSTR, HINSTANCE)>,
     settings_dialog: Option<SettingsDialog>,
     hook: Option<HookGuard>,
+    win_event_hooks: Vec<WinEventHookGuard>,
     render_thread: Option<JoinHandle<()>>,
 }
 
@@ -430,6 +558,8 @@ impl Win32Platform {
         let (error_tx, error_rx) = unbounded::<RenderFailure>();
         let hook_ctx = Arc::new(HookContext::new(state.clone(), input_tx, initial_cursor));
         let _ = HOOK_STATE.set(hook_ctx.clone());
+        OVERLAY_HWND.store(hwnd.0 as isize, Ordering::Release);
+        INPUT_PAUSED.store(false, Ordering::Relaxed);
 
         let pending = VecDeque::new();
 
@@ -445,11 +575,11 @@ impl Win32Platform {
             error_tx,
             startup_failures: initial_failures,
             started: false,
-            input_paused: false,
             status,
             window_class,
             settings_dialog: None,
             hook: None,
+            win_event_hooks: Vec::new(),
             render_thread: None,
         }
     }
@@ -458,10 +588,9 @@ impl Win32Platform {
     /// is in front: the hook cannot see its input, so the pointer is given
     /// back instead of freezing the Hand with the cursors hidden.
     fn set_input_paused(&mut self, paused: bool) {
-        if self.input_paused == paused {
+        if INPUT_PAUSED.swap(paused, Ordering::Relaxed) == paused {
             return;
         }
-        self.input_paused = paused;
         let snapshot = self.state.snapshot();
         unsafe {
             if paused {
@@ -638,8 +767,12 @@ impl Platform for Win32Platform {
                         ));
                     }
                 }
+                self.win_event_hooks = install_system_win_event_hooks();
             },
-            Effect::RemoveMouseHook => self.hook = None,
+            Effect::RemoveMouseHook => {
+                self.hook = None;
+                self.win_event_hooks.clear();
+            }
             Effect::StartRenderThread => {
                 let handle = spawn_render_thread(
                     self.hwnd.0 as isize,
@@ -676,7 +809,8 @@ impl Platform for Win32Platform {
                     self.pending.push_back(Event::PresentationUnavailable);
                 }
                 self.controls.sync_all(snapshot);
-                if !self.input_paused {
+                let input_paused = INPUT_PAUSED.load(Ordering::Relaxed);
+                if !input_paused {
                     unsafe {
                         if snapshot.active {
                             sync_system_cursor(snapshot.show_hand);
@@ -689,7 +823,7 @@ impl Platform for Win32Platform {
                 }
                 if let Some(status) = &mut self.status {
                     status.set_hotkeys(snapshot.hotkeys);
-                    if self.input_paused {
+                    if input_paused {
                         status.hide();
                     } else if snapshot.active
                         && snapshot.presentation
@@ -922,11 +1056,59 @@ mod tests {
     use crate::settings::{hotkey_fields, HotkeySpec, MOD_ALT, MOD_CONTROL};
 
     #[test]
-    fn a_more_elevated_foreground_pauses_the_overlay() {
-        assert!(pause_input(true, false));
-        assert!(!pause_input(true, true), "we are elevated too");
-        assert!(!pause_input(false, false));
-        assert!(!pause_input(false, true));
+    fn higher_zorder_band_distinguishes_shell_bands_from_desktop() {
+        assert!(!is_higher_zorder_band(None));
+        assert!(!is_higher_zorder_band(Some(0)));
+        assert!(!is_higher_zorder_band(Some(ZBID_DESKTOP)));
+        for shell_band in [3, 4, 6, 12, 16] {
+            assert!(
+                is_higher_zorder_band(Some(shell_band)),
+                "band {shell_band} sits above ZBID_DESKTOP"
+            );
+        }
+    }
+
+    #[test]
+    fn a_more_elevated_or_higher_band_foreground_pauses_the_overlay() {
+        assert!(pause_input(ForegroundPauseInput {
+            foreground_elevated: true,
+            self_elevated: false,
+            foreground_above_overlay: false,
+        }));
+        assert!(
+            !pause_input(ForegroundPauseInput {
+                foreground_elevated: true,
+                self_elevated: true,
+                foreground_above_overlay: false,
+            }),
+            "we are elevated too"
+        );
+        assert!(!pause_input(ForegroundPauseInput {
+            foreground_elevated: false,
+            self_elevated: false,
+            foreground_above_overlay: false,
+        }));
+        assert!(!pause_input(ForegroundPauseInput {
+            foreground_elevated: false,
+            self_elevated: true,
+            foreground_above_overlay: false,
+        }));
+        assert!(
+            pause_input(ForegroundPauseInput {
+                foreground_elevated: false,
+                self_elevated: false,
+                foreground_above_overlay: true,
+            }),
+            "higher Z-order band (e.g. Start Menu) hides the Overlay"
+        );
+        assert!(
+            pause_input(ForegroundPauseInput {
+                foreground_elevated: false,
+                self_elevated: true,
+                foreground_above_overlay: true,
+            }),
+            "higher Z-order band still sits above an elevated non-uiAccess Overlay"
+        );
     }
 
     #[test]
@@ -937,6 +1119,45 @@ mod tests {
     #[test]
     fn duplicate_launch_message_names_the_running_instance() {
         assert!(duplicate_launch_message().contains("already running"));
+    }
+
+    #[test]
+    fn win_event_topmost_reassert_fires_only_for_menu_and_foreground_when_active() {
+        assert!(should_reassert_topmost_on_win_event(
+            EVENT_SYSTEM_MENUPOPUPSTART,
+            true,
+            false
+        ));
+        assert!(should_reassert_topmost_on_win_event(
+            EVENT_SYSTEM_FOREGROUND,
+            true,
+            false
+        ));
+        assert!(!should_reassert_topmost_on_win_event(
+            EVENT_OBJECT_SHOW,
+            true,
+            false
+        ));
+        assert!(!should_reassert_topmost_on_win_event(
+            EVENT_SYSTEM_MENUPOPUPEND,
+            true,
+            false
+        ));
+        assert!(!should_reassert_topmost_on_win_event(
+            EVENT_SYSTEM_MENUPOPUPSTART,
+            false,
+            false
+        ));
+        assert!(!should_reassert_topmost_on_win_event(
+            EVENT_SYSTEM_MENUPOPUPSTART,
+            true,
+            true
+        ));
+        assert!(!should_reassert_topmost_on_win_event(
+            EVENT_SYSTEM_FOREGROUND,
+            true,
+            true
+        ));
     }
 
     #[test]
