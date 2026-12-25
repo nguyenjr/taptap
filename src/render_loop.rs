@@ -143,7 +143,7 @@ pub(crate) fn reassert_topmost(hwnd: HWND) {
 }
 
 /// Re-asserts topmost and updates the schedule so the next deadline advances.
-fn assert_topmost(hwnd: HWND, schedule: &mut TopmostSchedule, now: Instant) {
+fn assert_topmost_and_record(hwnd: HWND, schedule: &mut TopmostSchedule, now: Instant) {
     reassert_topmost(hwnd);
     schedule.on_asserted(now);
 }
@@ -460,7 +460,7 @@ fn run_render_thread(
             // plus bounded post-right-click follow-ups).
             let overlay_active = snapshot.active && !input_paused;
             if overlay_active && force_topmost {
-                assert_topmost(hwnd, &mut topmost, now);
+                assert_topmost_and_record(hwnd, &mut topmost, now);
             }
 
             match frame_decision(overlay_active, animating, changed, painted) {
@@ -483,7 +483,7 @@ fn run_render_thread(
                     // A timed-out wait while active means a topmost deadline
                     // elapsed during it: re-assert it now.
                     if !signaled && overlay_active {
-                        assert_topmost(hwnd, &mut topmost, Instant::now());
+                        assert_topmost_and_record(hwnd, &mut topmost, Instant::now());
                     }
                     // Reset the animation clock so the next step uses a
                     // sensible dt, however long the wait was.
@@ -495,7 +495,7 @@ fn run_render_thread(
 
             // Re-assert when a periodic or post-right-click deadline is due.
             if topmost.is_due(overlay_active, now) {
-                assert_topmost(hwnd, &mut topmost, now);
+                assert_topmost_and_record(hwnd, &mut topmost, now);
             }
 
             // A frame is due. Advance the animation to now, then draw it.

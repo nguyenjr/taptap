@@ -389,6 +389,8 @@ fn register_hotkeys(map: HotkeyMap) -> Vec<String> {
     failures
 }
 
+const TOPMOST_WIN_EVENTS: [u32; 2] = [EVENT_SYSTEM_MENUPOPUPSTART, EVENT_SYSTEM_FOREGROUND];
+
 /// Whether a system WinEvent should immediately re-assert topmost z-order
 /// for the Overlay on the UI thread. Only low-frequency system menu-popup and
 /// foreground events are handled — never `EVENT_OBJECT_*`.
@@ -397,9 +399,7 @@ fn should_reassert_topmost_on_win_event(
     overlay_active: bool,
     input_paused: bool,
 ) -> bool {
-    overlay_active
-        && !input_paused
-        && matches!(event, EVENT_SYSTEM_MENUPOPUPSTART | EVENT_SYSTEM_FOREGROUND)
+    overlay_active && !input_paused && TOPMOST_WIN_EVENTS.contains(&event)
 }
 
 unsafe extern "system" fn win_event_proc(
@@ -433,8 +433,8 @@ impl Drop for WinEventHookGuard {
 }
 
 fn install_topmost_win_event_hooks() -> Vec<WinEventHookGuard> {
-    let mut guards = Vec::with_capacity(2);
-    for event in [EVENT_SYSTEM_MENUPOPUPSTART, EVENT_SYSTEM_FOREGROUND] {
+    let mut guards = Vec::with_capacity(TOPMOST_WIN_EVENTS.len());
+    for event in TOPMOST_WIN_EVENTS {
         let hook = unsafe {
             SetWinEventHook(
                 event,
@@ -480,7 +480,6 @@ struct Win32Platform {
     error_tx: Sender<RenderFailure>,
     startup_failures: Vec<String>,
     started: bool,
-    input_paused: bool,
     status: Option<StatusWindow>,
     window_class: Option<(PCWSTR, HINSTANCE)>,
     settings_dialog: Option<SettingsDialog>,
@@ -520,7 +519,6 @@ impl Win32Platform {
             error_tx,
             startup_failures: initial_failures,
             started: false,
-            input_paused: false,
             status,
             window_class,
             settings_dialog: None,
@@ -534,11 +532,9 @@ impl Win32Platform {
     /// is in front: the hook cannot see its input, so the pointer is given
     /// back instead of freezing the Hand with the cursors hidden.
     fn set_input_paused(&mut self, paused: bool) {
-        if self.input_paused == paused {
+        if INPUT_PAUSED.swap(paused, Ordering::Relaxed) == paused {
             return;
         }
-        self.input_paused = paused;
-        INPUT_PAUSED.store(paused, Ordering::Relaxed);
         let snapshot = self.state.snapshot();
         unsafe {
             if paused {
@@ -757,7 +753,8 @@ impl Platform for Win32Platform {
                     self.pending.push_back(Event::PresentationUnavailable);
                 }
                 self.controls.sync_all(snapshot);
-                if !self.input_paused {
+                let input_paused = INPUT_PAUSED.load(Ordering::Relaxed);
+                if !input_paused {
                     unsafe {
                         if snapshot.active {
                             sync_system_cursor(snapshot.show_hand);
@@ -770,7 +767,7 @@ impl Platform for Win32Platform {
                 }
                 if let Some(status) = &mut self.status {
                     status.set_hotkeys(snapshot.hotkeys);
-                    if self.input_paused {
+                    if input_paused {
                         status.hide();
                     } else if snapshot.active
                         && snapshot.presentation
