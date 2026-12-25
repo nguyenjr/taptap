@@ -26,7 +26,7 @@
 `src/main.rs` is the startup shell; these names anchor what remains (grep for them rather than reading by line number):
 
 - `InputEvent` / `HookContext` / `HOOK_STATE` / `WakeEvent` / `mouse_hook_proc` — the low-level mouse hook, the wake event and the position atomics it publishes.
-- `ForegroundWatch` / `process_is_elevated` / `pause_input` / `Win32Platform::set_input_paused` — pausing while an elevated window is in front. `WM_APP_PAUSE_INPUT` / `WM_APP_RESUME_INPUT` are declared in `render_loop.rs`.
+- `ForegroundWatch` / `process_is_elevated` / `window_is_above` / `pause_input` / `Win32Platform::set_input_paused` — pausing while an elevated window or a higher Windows Z-order band window (Start Menu, Search, Quick Settings) is in front. `WM_APP_PAUSE_INPUT` / `WM_APP_RESUME_INPUT` are declared in `render_loop.rs`.
 - `Win32Platform` (`next_event`, `emit`, `set_input_paused`, `apply_theme`), `impl Platform`, `HookGuard`, `WinEventHookGuard` (`EVENT_SYSTEM_MENUPOPUPSTART` / `EVENT_SYSTEM_FOREGROUND` immediate topmost upkeep) and `register_hotkeys` — the `Platform` implementation and message loop.
 - `HOTKEY_CAPTURE_ACTIVE` / `PRESENTATION_HOTKEY_REGISTERED` / `OVERLAY_HWND` / `INPUT_PAUSED` / `COMMON_CONTROLS` — the UI-thread statics (kept here per `CODING_STANDARDS.md`). `WM_DPICHANGED` is forwarded from `settings_wnd_proc` and `wnd_proc` as `WM_APP + WM_DPICHANGED` so the message loop runs `relayout` / `StatusWindow::dpi_changed`; `WM_APP_POINTER_MONITOR_CHANGED` moves the visible status pill when the pointer crosses monitors.
 - `SINGLE_INSTANCE_MUTEX` and `fn main` — startup, single instance, watchdog dispatch.

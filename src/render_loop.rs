@@ -432,10 +432,11 @@ fn run_render_thread(
             animator.retarget(snapshot.scale_pct as f32 / 100.0);
 
             // A more elevated foreground window (Task Manager, an admin
-            // console) is invisible to the low-level hook, so the Hand would
-            // freeze with the pointer hidden. Pause instead, and resume when
-            // it is gone.
-            let should_pause = foreground.should_pause(self_elevated);
+            // console) is invisible to the low-level hook, and a higher
+            // Windows Z-order band (Start Menu, Search, Quick Settings) always
+            // composites above normal `HWND_TOPMOST` windows. Pause instead so
+            // the System Cursor is restored, and resume when it is gone.
+            let should_pause = foreground.should_pause(self_elevated, hwnd, snapshot.active);
             if should_pause != input_paused {
                 input_paused = should_pause;
                 let message = if input_paused {

@@ -72,14 +72,48 @@ enum InputEvent {
     PreviewImpact(tap_effect::TapEffect, tap_effect::ImpactIntensity),
 }
 
-/// Whether the Overlay must pause: input is going to a window more elevated
-/// than this process, where Windows does not deliver low-level hook events.
-fn pause_input(foreground_elevated: bool, self_elevated: bool) -> bool {
-    foreground_elevated && !self_elevated
+/// Whether the Overlay must pause: either input is going to a window more
+/// elevated than this process (where Windows does not deliver low-level hook
+/// events), or the foreground window sits in a higher Windows Z-order band
+/// above the Overlay (such as Start Menu, Search, or Quick Settings) that DWM
+/// always composites on top of normal `HWND_TOPMOST` windows.
+fn pause_input(
+    foreground_elevated: bool,
+    self_elevated: bool,
+    foreground_above_overlay: bool,
+) -> bool {
+    (foreground_elevated && !self_elevated) || foreground_above_overlay
 }
 
-/// Caches the elevation of the current foreground window, re-querying its
-/// token only when the foreground window changes.
+/// Whether `target` (or its root owner) sits above `reference` in the Z-order.
+/// Only windows in a higher Windows Z-order band remain above `reference`
+/// after `reassert_topmost(reference)` runs.
+fn window_is_above(target: HWND, reference: HWND) -> bool {
+    const MAX_ZORDER_WALK: usize = 64;
+    if target.is_invalid() || reference.is_invalid() || target == reference {
+        return false;
+    }
+    unsafe {
+        let root = GetAncestor(target, GA_ROOTOWNER);
+        let mut current = reference;
+        for _ in 0..MAX_ZORDER_WALK {
+            let Ok(prev) = GetWindow(current, GW_HWNDPREV) else {
+                break;
+            };
+            if prev.is_invalid() || prev == current {
+                break;
+            }
+            if prev == target || (!root.is_invalid() && prev == root) {
+                return true;
+            }
+            current = prev;
+        }
+    }
+    false
+}
+
+/// Caches whether the current foreground window requires pausing the Overlay,
+/// re-querying elevation and Z-order band only when the foreground window changes.
 struct ForegroundWatch {
     cached: Option<(isize, bool)>,
 }
@@ -89,19 +123,25 @@ impl ForegroundWatch {
         Self { cached: None }
     }
 
-    fn should_pause(&mut self, self_elevated: bool) -> bool {
-        pause_input(self.foreground_elevated(), self_elevated)
-    }
-
-    fn foreground_elevated(&mut self) -> bool {
+    fn should_pause(
+        &mut self,
+        self_elevated: bool,
+        overlay_hwnd: HWND,
+        overlay_active: bool,
+    ) -> bool {
+        if !overlay_active {
+            self.cached = None;
+            return false;
+        }
         let hwnd = unsafe { GetForegroundWindow() };
         if hwnd.is_invalid() {
+            self.cached = None;
             return false;
         }
         let raw = hwnd.0 as isize;
-        if let Some((cached, elevated)) = self.cached {
+        if let Some((cached, paused)) = self.cached {
             if cached == raw {
-                return elevated;
+                return paused;
             }
         }
         let elevated = unsafe {
@@ -109,8 +149,15 @@ impl ForegroundWatch {
             GetWindowThreadProcessId(hwnd, Some(&mut process_id));
             process_is_elevated(process_id).unwrap_or(true)
         };
-        self.cached = Some((raw, elevated));
-        elevated
+        let above_overlay = if elevated && !self_elevated {
+            false
+        } else {
+            reassert_topmost(overlay_hwnd);
+            window_is_above(hwnd, overlay_hwnd)
+        };
+        let paused = pause_input(elevated, self_elevated, above_overlay);
+        self.cached = Some((raw, paused));
+        paused
     }
 }
 
@@ -411,7 +458,16 @@ unsafe extern "system" fn win_event_proc(
     _id_event_thread: u32,
     _dwms_event_time: u32,
 ) {
-    let active = HOOK_STATE.get().is_some_and(|ctx| ctx.state.active());
+    let Some(ctx) = HOOK_STATE.get() else {
+        return;
+    };
+    let active = ctx.state.active();
+    // Wake the render thread on foreground switches even while paused so
+    // `ForegroundWatch` pauses/resumes immediately for keyboard-opened shell
+    // windows (Start Menu, Task Manager) without waiting for the idle timeout.
+    if event == EVENT_SYSTEM_FOREGROUND && active {
+        ctx.wake();
+    }
     let paused = INPUT_PAUSED.load(Ordering::Relaxed);
     if !should_reassert_topmost_on_win_event(event, active, paused) {
         return;
@@ -1000,11 +1056,19 @@ mod tests {
     use crate::settings::{hotkey_fields, HotkeySpec, MOD_ALT, MOD_CONTROL};
 
     #[test]
-    fn a_more_elevated_foreground_pauses_the_overlay() {
-        assert!(pause_input(true, false));
-        assert!(!pause_input(true, true), "we are elevated too");
-        assert!(!pause_input(false, false));
-        assert!(!pause_input(false, true));
+    fn a_more_elevated_or_higher_band_foreground_pauses_the_overlay() {
+        assert!(pause_input(true, false, false));
+        assert!(!pause_input(true, true, false), "we are elevated too");
+        assert!(!pause_input(false, false, false));
+        assert!(!pause_input(false, true, false));
+        assert!(
+            pause_input(false, false, true),
+            "higher Z-order band (e.g. Start Menu) hides the Overlay"
+        );
+        assert!(
+            pause_input(false, true, true),
+            "higher Z-order band still sits above an elevated non-uiAccess Overlay"
+        );
     }
 
     #[test]
