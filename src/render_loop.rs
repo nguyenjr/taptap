@@ -436,7 +436,7 @@ fn run_render_thread(
             // Windows Z-order band (Start Menu, Search, Quick Settings) always
             // composites above normal `HWND_TOPMOST` windows. Pause instead so
             // the System Cursor is restored, and resume when it is gone.
-            let should_pause = foreground.should_pause(self_elevated, hwnd, snapshot.active);
+            let should_pause = foreground.should_pause(self_elevated, snapshot.active);
             if should_pause != input_paused {
                 input_paused = should_pause;
                 let message = if input_paused {

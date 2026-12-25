@@ -42,13 +42,13 @@ use std::thread::JoinHandle;
 use theme::{init_preferred_app_mode, notify_user, resolve_theme_mode, wide_text};
 use tray::{create_tray_icon, menu_action, tray_icon_opens_settings, TrayControls};
 use tray_icon::TrayIconEvent;
-use windows::core::{w, PCWSTR};
+use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
-    POINT, WAIT_OBJECT_0, WPARAM,
+    CloseHandle, GetLastError, BOOL, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM,
+    LRESULT, POINT, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, OpenProcess, OpenProcessToken, SetEvent, WaitForSingleObject,
     PROCESS_QUERY_LIMITED_INFORMATION,
@@ -85,31 +85,32 @@ fn pause_input(
     (foreground_elevated && !self_elevated) || foreground_above_overlay
 }
 
-/// Whether `target` (or its root owner) sits above `reference` in the Z-order.
-/// Only windows in a higher Windows Z-order band remain above `reference`
-/// after `reassert_topmost(reference)` runs.
-fn window_is_above(target: HWND, reference: HWND) -> bool {
-    const MAX_ZORDER_WALK: usize = 64;
-    if target.is_invalid() || reference.is_invalid() || target == reference {
-        return false;
-    }
-    unsafe {
-        let root = GetAncestor(target, GA_ROOTOWNER);
-        let mut current = reference;
-        for _ in 0..MAX_ZORDER_WALK {
-            let Ok(prev) = GetWindow(current, GW_HWNDPREV) else {
-                break;
-            };
-            if prev.is_invalid() || prev == current {
-                break;
-            }
-            if prev == target || (!root.is_invalid() && prev == root) {
-                return true;
-            }
-            current = prev;
-        }
-    }
-    false
+/// Desktop Z-order band (`ZBID_DESKTOP`); normal `HWND_TOPMOST` windows live
+/// here, while Windows Shell surfaces (Start Menu, Search, Quick Settings,
+/// Notification Center, Jump Lists) live in higher bands (`> 1`).
+const ZBID_DESKTOP: u32 = 1;
+
+/// Whether a resolved Z-order band sits above normal desktop windows.
+fn is_higher_zorder_band(band: Option<u32>) -> bool {
+    band.is_some_and(|b| b > ZBID_DESKTOP)
+}
+
+/// Queries the Windows Z-order band (`GetWindowBand` from `user32.dll`).
+/// `GetWindow(..., GW_HWNDPREV)` skips `CoreWindow` immersive bands for
+/// non-uiAccess processes, whereas `GetWindowBand` reports them directly.
+fn window_band(hwnd: HWND) -> Option<u32> {
+    type GetWindowBandFn = unsafe extern "system" fn(HWND, *mut u32) -> BOOL;
+    static GET_WINDOW_BAND: OnceLock<Option<GetWindowBandFn>> = OnceLock::new();
+    let func = (*GET_WINDOW_BAND.get_or_init(|| unsafe {
+        let module = GetModuleHandleW(w!("user32.dll")).ok()?;
+        let proc = GetProcAddress(module, s!("GetWindowBand"))?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            GetWindowBandFn,
+        >(proc))
+    }))?;
+    let mut band = 0u32;
+    unsafe { (func)(hwnd, &mut band).as_bool().then_some(band) }
 }
 
 /// Caches whether the current foreground window requires pausing the Overlay,
@@ -123,12 +124,7 @@ impl ForegroundWatch {
         Self { cached: None }
     }
 
-    fn should_pause(
-        &mut self,
-        self_elevated: bool,
-        overlay_hwnd: HWND,
-        overlay_active: bool,
-    ) -> bool {
+    fn should_pause(&mut self, self_elevated: bool, overlay_active: bool) -> bool {
         if !overlay_active {
             self.cached = None;
             return false;
@@ -149,12 +145,7 @@ impl ForegroundWatch {
             GetWindowThreadProcessId(hwnd, Some(&mut process_id));
             process_is_elevated(process_id).unwrap_or(true)
         };
-        let above_overlay = if elevated && !self_elevated {
-            false
-        } else {
-            reassert_topmost(overlay_hwnd);
-            window_is_above(hwnd, overlay_hwnd)
-        };
+        let above_overlay = is_higher_zorder_band(window_band(hwnd));
         let paused = pause_input(elevated, self_elevated, above_overlay);
         self.cached = Some((raw, paused));
         paused
@@ -1054,6 +1045,19 @@ mod tests {
     use super::*;
     use crate::platform::HOTKEYS;
     use crate::settings::{hotkey_fields, HotkeySpec, MOD_ALT, MOD_CONTROL};
+
+    #[test]
+    fn higher_zorder_band_distinguishes_shell_bands_from_desktop() {
+        assert!(!is_higher_zorder_band(None));
+        assert!(!is_higher_zorder_band(Some(0)));
+        assert!(!is_higher_zorder_band(Some(ZBID_DESKTOP)));
+        for shell_band in [3, 4, 6, 12, 16] {
+            assert!(
+                is_higher_zorder_band(Some(shell_band)),
+                "band {shell_band} sits above ZBID_DESKTOP"
+            );
+        }
+    }
 
     #[test]
     fn a_more_elevated_or_higher_band_foreground_pauses_the_overlay() {
