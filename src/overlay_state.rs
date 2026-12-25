@@ -125,6 +125,14 @@ impl OverlayState {
             .unwrap_or_else(|error| error.into_inner()) = None;
     }
 
+    /// Returns the Settings currently believed to be on disk, if known.
+    pub fn persisted_settings(&self) -> Option<Settings> {
+        *self
+            .persist_baseline
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
     /// Claim the duty to persist `settings`: returns them only if they differ
     /// from what is believed to be on disk, and records them as the new
     /// baseline. A caller whose save then fails must call

@@ -5,12 +5,12 @@
 use crate::hand_art::{glove_markup, HandArtParams, HandStyle, HAND_STYLES};
 use crate::overlay_state::OverlayStateSnapshot;
 use crate::platform::{hotkey_binding, Hotkey, MenuAction};
-use crate::settings::{HotkeyMap, SoundPreset, CLICK_SOUNDS};
+use crate::settings::{format_hotkey_spec, HotkeyMap, SoundPreset, CLICK_SOUNDS};
 use crate::tap_effect::{ImpactIntensity, TapEffect, IMPACT_INTENSITIES, TAP_EFFECTS};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use resvg::usvg::{Options, Tree};
 use tiny_skia::{Pixmap, Transform};
-use tray_icon::{Icon, TrayIconBuilder};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuGroup {
@@ -274,9 +274,52 @@ impl TrayHotkeyItem {
     }
 }
 
+/// Formats the tray icon hover tooltip from the current Overlay State.
+/// Kept well under Windows's 128 UTF-16 unit tooltip ceiling.
+pub(crate) fn format_tray_tooltip(snapshot: OverlayStateSnapshot) -> String {
+    if !snapshot.active {
+        let hotkey = format_hotkey_spec(snapshot.hotkeys.spec(Hotkey::ToggleActive));
+        return format!("TapTap \u{2014} Inactive ({hotkey})");
+    }
+    if snapshot.presentation {
+        let hotkey = format_hotkey_spec(snapshot.hotkeys.spec(Hotkey::TogglePresentation));
+        return format!("TapTap \u{2014} Presentation Mode ({hotkey} to exit)");
+    }
+    let hand = if snapshot.show_hand {
+        format!(
+            "{} ({}%)",
+            snapshot.hand_style.binding().label,
+            snapshot.scale_pct
+        )
+    } else {
+        "Show Hand Off".to_string()
+    };
+    let volume = if snapshot.volume == 0 {
+        "Off".to_string()
+    } else {
+        format!("{}%", snapshot.volume)
+    };
+    format!(
+        "TapTap \u{2014} Active \u{00B7} {hand} \u{00B7} {} \u{00B7} Volume {volume}",
+        snapshot.tap_effect.binding().label
+    )
+}
+
+/// Whether a tray icon mouse event should open the Settings window directly.
+pub(crate) fn tray_icon_opens_settings(event: &TrayIconEvent) -> bool {
+    matches!(
+        event,
+        TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        }
+    )
+}
+
 pub(crate) struct TrayControls {
     /// Kept alive for the tray icon's lifetime; dropping it removes the icon.
-    _tray: tray_icon::TrayIcon,
+    tray: tray_icon::TrayIcon,
     item_active: CheckMenuItem,
     item_pres: CheckMenuItem,
     item_show_hand: CheckMenuItem,
@@ -315,6 +358,7 @@ impl TrayControls {
         for (hotkey, item) in &self.hotkey_items {
             item.set_text(hotkey_binding(*hotkey).display_menu_label(snapshot.hotkeys));
         }
+        let _ = self.tray.set_tooltip(Some(format_tray_tooltip(snapshot)));
     }
 }
 
@@ -458,13 +502,14 @@ pub(crate) fn create_tray_icon() -> TrayControls {
 
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("TapTap")
+        .with_menu_on_left_click(false)
+        .with_tooltip(format_tray_tooltip(OverlayStateSnapshot::default()))
         .with_icon(icon)
         .build()
         .unwrap();
 
     TrayControls {
-        _tray: tray,
+        tray,
         item_active,
         item_pres,
         item_show_hand,
@@ -669,6 +714,82 @@ mod tests {
             };
             assert_eq!(menu_action(&event), Some(binding.action));
         }
+    }
+
+    #[test]
+    fn tray_tooltip_summarizes_active_inactive_and_presentation_states() {
+        let active = format_tray_tooltip(OverlayStateSnapshot::default());
+        assert_eq!(
+            active,
+            "TapTap \u{2014} Active \u{00B7} Classic (100%) \u{00B7} Comic \u{00B7} Volume 100%"
+        );
+
+        let muted_no_hand = format_tray_tooltip(OverlayStateSnapshot {
+            show_hand: false,
+            volume: 0,
+            ..Default::default()
+        });
+        assert!(muted_no_hand.contains("Show Hand Off"), "{muted_no_hand}");
+        assert!(muted_no_hand.contains("Volume Off"), "{muted_no_hand}");
+
+        let inactive = format_tray_tooltip(OverlayStateSnapshot {
+            active: false,
+            ..Default::default()
+        });
+        assert_eq!(inactive, "TapTap \u{2014} Inactive (Ctrl+Shift+M)");
+
+        let presenting = format_tray_tooltip(OverlayStateSnapshot {
+            presentation: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            presenting,
+            "TapTap \u{2014} Presentation Mode (Ctrl+Shift+P to exit)"
+        );
+
+        // Even the longest combination must fit within Windows's 128 UTF-16 unit tooltip ceiling.
+        for style_idx in 0..HAND_STYLES.len() {
+            for effect_idx in 0..TAP_EFFECTS.len() {
+                let tip = format_tray_tooltip(OverlayStateSnapshot {
+                    hand_style: HandStyle::from_index(style_idx as u8),
+                    scale_pct: 200,
+                    tap_effect: TapEffect::from_index(effect_idx as u8),
+                    volume: 100,
+                    ..Default::default()
+                });
+                assert!(
+                    tip.encode_utf16().count() < 128,
+                    "tooltip '{tip}' exceeds 128 UTF-16 units"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tray_icon_left_click_up_opens_settings_and_other_clicks_do_not() {
+        let click = |button, button_state| TrayIconEvent::Click {
+            id: tray_icon::TrayIconId::new("taptap"),
+            position: tray_icon::dpi::PhysicalPosition::new(0.0, 0.0),
+            rect: tray_icon::Rect::default(),
+            button,
+            button_state,
+        };
+        assert!(tray_icon_opens_settings(&click(
+            MouseButton::Left,
+            MouseButtonState::Up
+        )));
+        assert!(!tray_icon_opens_settings(&click(
+            MouseButton::Left,
+            MouseButtonState::Down
+        )));
+        assert!(!tray_icon_opens_settings(&click(
+            MouseButton::Right,
+            MouseButtonState::Up
+        )));
+        assert!(!tray_icon_opens_settings(&click(
+            MouseButton::Middle,
+            MouseButtonState::Up
+        )));
     }
 
     fn test_window() -> HWND {

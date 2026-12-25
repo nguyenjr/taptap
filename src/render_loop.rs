@@ -341,6 +341,12 @@ fn run_render_thread(
                     InputEvent::PreviewClickSound(preset) => {
                         audio.play_tap(0.0, preset, snapshot.volume);
                     }
+                    InputEvent::PreviewImpact(effect, intensity) => {
+                        if snapshot.active {
+                            animator.tap(effect, intensity);
+                            force_topmost = true;
+                        }
+                    }
                 }
             }
 

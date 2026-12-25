@@ -197,6 +197,7 @@ pub enum Effect {
     LoadSettings,
     SaveSettings(Settings),
     PreviewClickSound(SoundPreset),
+    PreviewImpact(TapEffect, ImpactIntensity),
     OpenSettings,
 }
 
