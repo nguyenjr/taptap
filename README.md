@@ -1,6 +1,6 @@
 # TapTap
 
-**TapTap** is a lightweight, high-performance animated mouse cursor overlay for Windows. Built in native Rust with the Win32 API, it replaces the system cursor with a spring-driven cartoon hand that reacts to rapid clicking with comic-book impact lines or cartoon snowflakes, plus synthesized sounds.
+**TapTap** is a lightweight, high-performance animated mouse cursor overlay for Windows. Built in native Rust with the Win32 API, it pairs a spring-driven cartoon hand (or your normal Windows cursor) with selectable tap effects, adjustable impact intensity, and synthesized click sounds.
 
 ![TapTap Demo](docs/assets/taptap-demo.gif)
 
@@ -11,6 +11,14 @@
 | Classic | Gingerbread |
 | :---: | :---: |
 | <img src="docs/assets/hand-classic.png" alt="Classic Hand" width="220" /> | <img src="docs/assets/hand-gingerbread.png" alt="Gingerbread Hand" width="220" /> |
+
+- **Classic** (default) — cartoon gloved hand with crisp outlines and knuckle detail.
+- **Gingerbread** — cookie hand with a piped icing cuff.
+- **Kitsune** — fox-inspired paw with a tufted wrist.
+- **Ceramic** — smooth porcelain-styled hand with a rounded palm silhouette.
+- **Foam Finger** — oversized cheering foam hand silhouette.
+
+All five styles share the same pointer hotspot and proportions.
 
 ---
 
@@ -34,7 +42,7 @@ All five effects scatter in every direction, and Combo Heat grows their count, s
 
 ## Features
 
-- **Transparent click-through overlay** — renders above applications without blocking the input underneath.
+- **Transparent click-through overlay** — renders above applications and right-click context menus without blocking the input underneath.
 - **Spring-driven animation** — damped oscillators drive translation, wrist tilt, and scaling. Rapid clicks compound combo heat, winding the hand up for harder strikes.
 - **Tap effects** — Comic (tapered rays, staggered bursts, shockwave arcs), Winter (outlined six-arm snowflakes with chevron branches, centre dots, and a frost ring), Confetti (tumbling rectangles, triangles, and ribbons), Sakura (swaying cherry-blossom petals), or Ripple (concentric inked rings and splash droplets), with selectable Impact Intensity (`Off`, `Low`, `Medium` default, or `High`). Bursts scatter in every direction, and combo heat grows their count, size, travel distance, and colour.
 - **Procedural audio** — five built-in click sounds (Wood Knock, Click, Bell, balloon-pop Pop, and Jingle Bell) generated in memory with no asset files. Combo heat raises pitch and intensity; volume runs from Off to 100%.
