@@ -8,9 +8,9 @@
 
 ## Hand Styles
 
-| Classic | Gingerbread |
-| :---: | :---: |
-| <img src="docs/assets/hand-classic.png" alt="Classic Hand" width="220" /> | <img src="docs/assets/hand-gingerbread.png" alt="Gingerbread Hand" width="220" /> |
+| Classic | Gingerbread | Kitsune | Ceramic | Foam Finger |
+| :---: | :---: | :---: | :---: | :---: |
+| <img src="docs/assets/hand-classic.png" alt="Classic Hand" width="150" /> | <img src="docs/assets/hand-gingerbread.png" alt="Gingerbread Hand" width="150" /> | <img src="docs/assets/hand-kitsune.png" alt="Kitsune Hand" width="150" /> | <img src="docs/assets/hand-ceramic.png" alt="Ceramic Hand" width="150" /> | <img src="docs/assets/hand-foam.png" alt="Foam Finger Hand" width="150" /> |
 
 - **Classic** (default) — cartoon gloved hand with crisp outlines and knuckle detail.
 - **Gingerbread** — cookie hand with a piped icing cuff.
@@ -26,9 +26,9 @@ All five styles share the same pointer hotspot and proportions.
 
 The Impact drawn on every Tap is selectable:
 
-| Comic | Winter |
-| :---: | :---: |
-| <img src="docs/assets/effect-comic.png" alt="Comic Tap Effect" width="220" /> | <img src="docs/assets/effect-winter.png" alt="Winter Tap Effect" width="220" /> |
+| Comic | Winter | Confetti | Sakura | Ripple |
+| :---: | :---: | :---: | :---: | :---: |
+| <img src="docs/assets/effect-comic.png" alt="Comic Tap Effect" width="150" /> | <img src="docs/assets/effect-winter.png" alt="Winter Tap Effect" width="150" /> | <img src="docs/assets/effect-confetti.png" alt="Confetti Tap Effect" width="150" /> | <img src="docs/assets/effect-sakura.png" alt="Sakura Tap Effect" width="150" /> | <img src="docs/assets/effect-ripple.png" alt="Ripple Tap Effect" width="150" /> |
 
 - **Comic** (default) — tapered comic rays with staggered timing and a shockwave arc.
 - **Winter** — outlined six-arm snowflakes with chevron branches and a frost ring.
