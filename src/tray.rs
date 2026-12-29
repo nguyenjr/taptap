@@ -8,7 +8,7 @@ use crate::platform::{hotkey_binding, Hotkey, MenuAction};
 use crate::settings::{format_hotkey_spec, HotkeyMap, SoundPreset, CLICK_SOUNDS};
 use crate::tap_effect::{ImpactIntensity, TapEffect, IMPACT_INTENSITIES, TAP_EFFECTS};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
-use resvg::usvg::{Options, Tree};
+use resvg::usvg::{Options, Resolvers, Tree};
 use tiny_skia::{Pixmap, Transform};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
@@ -496,7 +496,8 @@ pub(crate) fn create_tray_icon() -> TrayControls {
 "##,
         glove_markup(HandArtParams::new(10.0, 7.0, 7.0))
     );
-    let tree = Tree::from_str(&icon_svg, &Options::default()).expect("Valid tray icon SVG");
+    let tree = Tree::from_str(&icon_svg, &Options::default(), &Resolvers::default())
+        .expect("Valid tray icon SVG");
     let mut pixmap = Pixmap::new(32, 32).expect("Failed to allocate tray icon pixmap");
     resvg::render(&tree, Transform::default(), &mut pixmap.as_mut());
     let icon = Icon::from_rgba(pixmap.data().to_vec(), 32, 32).expect("Failed to build tray icon");
@@ -778,6 +779,7 @@ mod tests {
             rect: tray_icon::Rect::default(),
             button,
             button_state,
+            activation_token: None,
         };
         assert!(tray_icon_opens_settings(&click(
             MouseButton::Left,
