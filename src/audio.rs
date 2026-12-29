@@ -1,30 +1,21 @@
 use crate::settings::{SoundPreset, CLICK_SOUNDS};
-use rand::Rng;
-use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
+use rand::RngExt;
+use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Source};
 use std::io::Cursor;
 
 pub struct AudioEngine {
-    _stream: Option<OutputStream>,
-    handle: Option<OutputStreamHandle>,
+    sink: Option<MixerDeviceSink>,
     wav_data: Vec<Vec<u8>>,
 }
 
 impl AudioEngine {
     pub fn new() -> Self {
         let wav_data = build_wav_data();
-
-        match OutputStream::try_default() {
-            Ok((stream, handle)) => Self {
-                _stream: Some(stream),
-                handle: Some(handle),
-                wav_data,
-            },
-            Err(_) => Self {
-                _stream: None,
-                handle: None,
-                wav_data,
-            },
-        }
+        let sink = DeviceSinkBuilder::open_default_sink().ok().map(|mut sink| {
+            sink.log_on_drop(false);
+            sink
+        });
+        Self { sink, wav_data }
     }
 
     fn wav(&self, preset: SoundPreset) -> &[u8] {
@@ -35,21 +26,18 @@ impl AudioEngine {
         if volume == 0 {
             return;
         }
-        let Some(ref handle) = self.handle else {
+        let Some(ref sink) = self.sink else {
             return;
         };
         let cursor = Cursor::new(self.wav(preset).to_vec());
 
         if let Ok(source) = Decoder::new_wav(cursor) {
-            let mut rng = rand::thread_rng();
-            let jitter: f32 = rng.gen_range(-0.04..0.04);
+            let mut rng = rand::rng();
+            let jitter: f32 = rng.random_range(-0.04..0.04);
             let pitch = (1.0 + (combo_heat * 0.04).min(0.45) + jitter).max(0.8);
             let level = (0.7 + (combo_heat * 0.08).min(0.8)).min(1.5) * (volume as f32 / 100.0);
 
-            if let Ok(sink) = Sink::try_new(handle) {
-                sink.append(source.speed(pitch).amplify(level));
-                sink.detach();
-            }
+            sink.mixer().add(source.speed(pitch).amplify(level));
         }
     }
 }

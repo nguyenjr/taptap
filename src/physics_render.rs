@@ -1,8 +1,8 @@
 use crate::hand_art::{HandArtParams, HandStyle, HAND_STYLES};
 use crate::spring::Spring;
 use crate::tap_effect::{ImpactIntensity, TapEffect};
-use rand::Rng;
-use resvg::usvg::{Options, Tree};
+use rand::RngExt;
+use resvg::usvg::{Options, Resolvers, Tree};
 use tiny_skia::{
     FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke,
     Transform,
@@ -260,7 +260,8 @@ impl TapAnimator {
             .enumerate()
             .map(|(index, _)| {
                 let svg = hand_svg(HandStyle::from_index(index as u8));
-                let tree = Tree::from_str(&svg, &opt).expect("Valid embedded SVG");
+                let tree =
+                    Tree::from_str(&svg, &opt, &Resolvers::default()).expect("Valid embedded SVG");
                 let mut pixmap = Pixmap::new(240, 320).unwrap();
                 resvg::render(&tree, Transform::default(), &mut pixmap.as_mut());
                 pixmap
@@ -300,7 +301,7 @@ impl TapAnimator {
         if intensity == ImpactIntensity::OFF {
             return;
         }
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let tuning = effect.binding().burst;
         let mult = intensity.binding().tuning;
         let num_shards = if intensity == ImpactIntensity::MEDIUM {
@@ -315,34 +316,34 @@ impl TapAnimator {
 
         let mut shards = Vec::with_capacity(num_shards);
         for i in 0..num_shards {
-            let deg: f32 = rng.gen_range(0.0..360.0);
+            let deg: f32 = rng.random_range(0.0..360.0);
 
             let is_primary = i % 2 == 0;
             let length_mult = if is_primary {
-                rng.gen_range(1.15..1.45)
+                rng.random_range(1.15..1.45)
             } else {
-                rng.gen_range(0.65..0.90)
+                rng.random_range(0.65..0.90)
             };
 
             shards.push(BurstShard {
                 angle: deg.to_radians(),
-                angular_vel: rng.gen_range(-1.2..1.2),
+                angular_vel: rng.random_range(-1.2..1.2),
                 length_mult,
-                speed_mult: rng.gen_range(0.7..1.4),
+                speed_mult: rng.random_range(0.7..1.4),
                 delay: if is_primary {
                     0.0
                 } else {
-                    rng.gen_range(0.012..0.032)
+                    rng.random_range(0.012..0.032)
                 },
-                phase: rng.gen_range(0.0..std::f32::consts::TAU),
+                phase: rng.random_range(0.0..std::f32::consts::TAU),
                 variant: (i % 3) as u8,
-                color_index: rng.gen_range(0..CONFETTI_COLORS.len()) as u8,
+                color_index: rng.random_range(0..CONFETTI_COLORS.len()) as u8,
             });
         }
 
         let arc = (effect == TapEffect::COMIC).then(|| {
-            let center = (-112.0f32 + rng.gen_range(-20.0..20.0)).to_radians();
-            let sweep = rng.gen_range(55.0f32..95.0f32).to_radians();
+            let center = (-112.0f32 + rng.random_range(-20.0..20.0)).to_radians();
+            let sweep = rng.random_range(55.0f32..95.0f32).to_radians();
             (center - sweep * 0.5, sweep)
         });
 
@@ -1148,7 +1149,7 @@ mod tests {
     };
     use crate::hand_art::{HandStyle, HAND_STYLES};
     use crate::tap_effect::TAP_EFFECTS;
-    use resvg::usvg::{Options, Tree};
+    use resvg::usvg::{Options, Resolvers, Tree};
     use tiny_skia::{PathBuilder, Pixmap, Rect};
 
     /// Renders a frame into a fresh buffer and checks the dirty-region
@@ -1334,7 +1335,7 @@ mod tests {
     fn every_hand_style_has_a_valid_svg() {
         for index in 0..HAND_STYLES.len() {
             let svg = hand_svg(HandStyle::from_index(index as u8));
-            Tree::from_str(&svg, &Options::default())
+            Tree::from_str(&svg, &Options::default(), &Resolvers::default())
                 .unwrap_or_else(|error| panic!("hand style {index} has invalid SVG: {error}"));
         }
     }

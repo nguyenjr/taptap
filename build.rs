@@ -31,7 +31,8 @@ fn main() {
 "##,
         hand_art::glove_markup(hand_art::HandArtParams::new(8.5, 6.5, 6.0))
     );
-    let tree = resvg::usvg::Tree::from_str(&icon_svg, &opt).expect("Valid icon SVG");
+    let tree = resvg::usvg::Tree::from_str(&icon_svg, &opt, &resvg::usvg::Resolvers::default())
+        .expect("Valid icon SVG");
     let mut pixmap = tiny_skia::Pixmap::new(256, 256).expect("Failed to allocate icon pixmap");
     resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
 

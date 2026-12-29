@@ -4,13 +4,13 @@ Cached facts about the UI dependencies. Verify against the pinned versions only 
 
 ## Text rendering
 
-- `tiny-skia` 0.11 has no text API. Draw the panel with `tiny-skia` and draw text with GDI into a 32-bit DIB, then use the DIB's red channel as a coverage mask.
+- `tiny-skia` 0.12 has no text API. Draw the panel with `tiny-skia` and draw text with GDI into a 32-bit DIB, then use the DIB's red channel as a coverage mask.
 - GDI text APIs (`CreateFontW`, `DrawTextW`, `SetTextColor`, `SetBkMode`, `TRANSPARENT`, `DT_*`) are available under the already-enabled `Win32_Graphics_Gdi` feature.
 - `Pixmap` data is premultiplied RGBA in byte order RGBA. Layered windows using `AC_SRC_ALPHA` expect premultiplied BGRA.
 
 ## Tray and notifications
 
-- `tray-icon` 0.19 exposes `TrayIcon::set_tooltip(Option<S>)`; it truncates to 128 UTF-16 units.
+- `tray-icon` 0.29 exposes `TrayIcon::set_tooltip(Option<S>)`; it truncates to 128 UTF-16 units.
 - `tray-icon` has no balloon-notification API. Custom balloons require `Shell_NotifyIconW`, which needs the `Win32_UI_Shell` feature.
 - `MessageBoxW` is available under the enabled `Win32_UI_WindowsAndMessaging` feature, with no console required.
 
