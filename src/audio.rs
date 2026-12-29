@@ -11,7 +11,10 @@ pub struct AudioEngine {
 impl AudioEngine {
     pub fn new() -> Self {
         let wav_data = build_wav_data();
-        let sink = DeviceSinkBuilder::open_default_sink().ok();
+        let sink = DeviceSinkBuilder::open_default_sink().ok().map(|mut sink| {
+            sink.log_on_drop(false);
+            sink
+        });
         Self { sink, wav_data }
     }
 
