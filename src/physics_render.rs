@@ -1275,34 +1275,41 @@ mod tests {
             render_and_check(&mut animator, 1.0, 1.0, style);
         }
 
-        // Check mid-tap, larger DPI/size, and every registered tap effect.
-        let mut animator = TapAnimator::new();
-        animator.tap(TapEffect::COMIC, ImpactIntensity::MEDIUM);
-        animator.step(0.048, 1.0);
-        render_and_check(&mut animator, 1.0, 1.0, HandStyle::CLASSIC);
-        animator.decay_heat(0.05);
-        animator.step(0.05, 1.0);
-        render_and_check(&mut animator, 1.5, 1.75, HandStyle::CLASSIC);
+        // Check mid-tap and high-DPI/size scaling on CLASSIC and a non-classic wide/tall style.
+        for style in [HandStyle::CLASSIC, HandStyle::FOAM_FINGER] {
+            let mut animator = TapAnimator::new();
+            animator.tap(TapEffect::COMIC, ImpactIntensity::MEDIUM);
+            for _ in 0..3 {
+                animator.step(0.016, 1.0);
+            }
+            render_and_check(&mut animator, 1.0, 1.0, style);
+            for _ in 0..3 {
+                animator.decay_heat(0.016);
+                animator.step(0.016, 1.0);
+            }
+            render_and_check(&mut animator, 1.5, 1.75, style);
+        }
 
+        // Check every registered tap effect at 0.016s steps (render early and mid burst).
         for index in 0..TAP_EFFECTS.len() {
             let effect = TapEffect::from_index(index as u8);
             let mut animator = TapAnimator::new();
             animator.tap(effect, ImpactIntensity::HIGH);
-            for _ in 0..2 {
-                animator.step(0.048, 1.0);
-                render_and_check(&mut animator, 1.0, 1.0, HandStyle::CLASSIC);
+            for frame in 1..=6 {
+                animator.step(0.016, 1.0);
+                if frame == 3 || frame == 6 {
+                    render_and_check(&mut animator, 1.0, 1.0, HandStyle::CLASSIC);
+                }
             }
         }
     }
 
     #[test]
     fn clearing_only_the_previous_bounds_leaves_no_stale_pixels() {
+        // Exercise distinct silhouette transitions between classic, round, and tall/wide styles.
         let transitions = [
-            (HandStyle::from_index(0), HandStyle::from_index(1)),
-            (
-                HandStyle::from_index(1),
-                HandStyle::from_index((HAND_STYLES.len() - 1) as u8),
-            ),
+            (HandStyle::CLASSIC, HandStyle::GINGERBREAD),
+            (HandStyle::GINGERBREAD, HandStyle::FOAM_FINGER),
         ];
         for (other, style) in transitions {
             let mut animator = TapAnimator::new();
@@ -1491,18 +1498,23 @@ mod tests {
         // Comic and Winter keep their original HEAT_GROWTH=0.24 curve, which can
         // graze the top edge (y=0) at max heat; guard the newer effects here.
         for effect in [TapEffect::CONFETTI, TapEffect::SAKURA, TapEffect::RIPPLE] {
-            let mut animator = TapAnimator::new();
-            animator.combo_heat = 12.0;
-            animator.tap(effect, ImpactIntensity::MEDIUM);
-            for _ in 0..4 {
-                animator.step(0.08, 1.0);
-                animator.render_bgra(&mut dst, 1.0, 1.0, HandStyle::CLASSIC, true);
-                let (x0, y0, x1, y1) = visible_alpha_bounds(animator.canvas_data()).unwrap();
-                assert!(
-                    x0 > 0 && y0 > 0 && x1 < max_edge && y1 < max_edge,
-                    "effect '{}' clipped canvas edge at max heat: ({x0}, {y0})..=({x1}, {y1})",
-                    effect.binding().id
-                );
+            for _ in 0..2 {
+                let mut animator = TapAnimator::new();
+                animator.combo_heat = 12.0;
+                animator.tap(effect, ImpactIntensity::MEDIUM);
+                for frame in 1..=10 {
+                    animator.step(0.032, 1.0);
+                    if frame % 2 == 0 {
+                        animator.render_bgra(&mut dst, 1.0, 1.0, HandStyle::CLASSIC, true);
+                        let (x0, y0, x1, y1) =
+                            visible_alpha_bounds(animator.canvas_data()).unwrap();
+                        assert!(
+                            x0 > 0 && y0 > 0 && x1 < max_edge && y1 < max_edge,
+                            "effect '{}' clipped canvas edge at max heat: ({x0}, {y0})..=({x1}, {y1})",
+                            effect.binding().id
+                        );
+                    }
+                }
             }
         }
     }
