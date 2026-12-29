@@ -42,8 +42,6 @@ pub(crate) fn monitor_dpi_scale(monitor: HMONITOR) -> f32 {
 const STATUS_PILL_HEIGHT: f32 = 42.0;
 const STATUS_PILL_MARGIN: f32 = 18.0;
 const STATUS_PILL_PAD_X: f32 = 14.0;
-const STATUS_DOT_DIAMETER: f32 = 8.0;
-const STATUS_DOT_GAP: f32 = 8.0;
 const STATUS_KEYCAP_PAD_X: f32 = 8.0;
 const STATUS_KEYCAP_HEIGHT: f32 = 26.0;
 const STATUS_KEYCAP_RADIUS: f32 = 5.0;
@@ -52,9 +50,6 @@ const STATUS_PILL_OPACITY: u8 = 102;
 
 struct PillLayout {
     width: i32,
-    dot_d: f32,
-    dot_cx: f32,
-    dot_cy: f32,
     lead_x: f32,
     lead_w: f32,
     mid_x: f32,
@@ -89,19 +84,14 @@ unsafe fn measure_pill_layout(hdc: HDC, dpi: f32, height: usize, hotkey_label: &
     let trail_w = measure_text_width(hdc, TRAIL_TEXT);
 
     let pad_x = STATUS_PILL_PAD_X * dpi;
-    let dot_d = STATUS_DOT_DIAMETER * dpi;
-    let dot_gap = STATUS_DOT_GAP * dpi;
     let keycap_pad_x = STATUS_KEYCAP_PAD_X * dpi;
     let keycap_w = key_text_w + keycap_pad_x * 2.0;
     let keycap_h = STATUS_KEYCAP_HEIGHT * dpi;
     let keycap_radius = STATUS_KEYCAP_RADIUS * dpi;
 
-    let content_w = dot_d + dot_gap + lead_w + mid_w + keycap_w + trail_w;
+    let content_w = lead_w + mid_w + keycap_w + trail_w;
     let width = (content_w + pad_x * 2.0).ceil() as i32;
-    let start_x = ((width as f32 - content_w) * 0.5).max(pad_x);
-    let dot_cx = start_x + dot_d * 0.5;
-    let dot_cy = (height as f32) * 0.5;
-    let lead_x = start_x + dot_d + dot_gap;
+    let lead_x = ((width as f32 - content_w) * 0.5).max(pad_x);
     let mid_x = lead_x + lead_w;
     let keycap_x = mid_x + mid_w;
     let keycap_y = ((height as f32) - keycap_h) * 0.5;
@@ -110,9 +100,6 @@ unsafe fn measure_pill_layout(hdc: HDC, dpi: f32, height: usize, hotkey_label: &
 
     PillLayout {
         width,
-        dot_d,
-        dot_cx,
-        dot_cy,
         lead_x,
         lead_w,
         mid_x,
@@ -484,9 +471,6 @@ impl StatusWindow {
 
         unsafe {
             let layout = measure_pill_layout(self.mem_dc, self.dpi, self.height, &hotkey_label);
-            let dot_d = layout.dot_d;
-            let dot_cx = layout.dot_cx;
-            let dot_cy = layout.dot_cy;
             let lead_x = layout.lead_x;
             let lead_w = layout.lead_w;
             let mid_x = layout.mid_x;
@@ -524,20 +508,6 @@ impl StatusWindow {
                     ..Default::default()
                 };
                 pixmap.stroke_path(&border_path, &paint, &stroke, Transform::default(), None);
-            }
-
-            if let Some(dot_path) = PathBuilder::from_circle(dot_cx, dot_cy, dot_d * 0.5) {
-                let mut paint = Paint::default();
-                let (r, g, b) = palette.accent;
-                paint.set_color_rgba8(r, g, b, 255);
-                paint.anti_alias = true;
-                pixmap.fill_path(
-                    &dot_path,
-                    &paint,
-                    FillRule::Winding,
-                    Transform::default(),
-                    None,
-                );
             }
 
             if let Some(keycap_path) =
