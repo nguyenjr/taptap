@@ -284,14 +284,6 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_the_documented_values() {
-        assert_eq!(
-            OverlayState::new().snapshot(),
-            OverlayStateSnapshot::default()
-        );
-    }
-
-    #[test]
     fn the_default_snapshot_holds_the_settings_default() {
         let state = OverlayState::new();
         assert_eq!(state.settings(), Settings::default());

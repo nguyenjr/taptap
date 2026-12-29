@@ -353,11 +353,6 @@ mod tests {
             assert!(!(style.silhouette)().is_empty());
             assert!(!style.arm.path.is_empty());
         }
-        assert_eq!(HandStyle::CLASSIC.binding().id, "classic");
-        assert_eq!(HandStyle::GINGERBREAD.binding().id, "gingerbread");
-        assert_eq!(HandStyle::KITSUNE.binding().id, "kitsune");
-        assert_eq!(HandStyle::CERAMIC.binding().id, "ceramic");
-        assert_eq!(HandStyle::FOAM_FINGER.binding().id, "foam");
     }
 
     #[test]

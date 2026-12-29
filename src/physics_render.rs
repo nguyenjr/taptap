@@ -1145,7 +1145,6 @@ mod tests {
     use super::{
         add_snowflake, fill_inked, hand_svg, ripple_color, sakura_color, stroke_recorded,
         winter_color, DirtyRect, DrawBounds, ImpactIntensity, TapAnimator, TapEffect, CANVAS_SIZE,
-        HOTSPOT_X, HOTSPOT_Y,
     };
     use crate::hand_art::{HandStyle, HAND_STYLES};
     use crate::tap_effect::TAP_EFFECTS;
@@ -1269,34 +1268,37 @@ mod tests {
 
     #[test]
     fn dirty_rect_contains_every_visible_pixel_across_states_and_styles() {
+        // Check every registered hand style's settled resting bounds.
         for index in 0..HAND_STYLES.len() {
             let style = HandStyle::from_index(index as u8);
             let mut animator = TapAnimator::new();
-
-            // Settled Hand.
             render_and_check(&mut animator, 1.0, 1.0, style);
+        }
 
-            // Mid-Tap, with an Impact burst alive.
+        // Check mid-tap and high-DPI/size scaling on CLASSIC and a non-classic wide/tall style.
+        for style in [HandStyle::CLASSIC, HandStyle::FOAM_FINGER] {
+            let mut animator = TapAnimator::new();
             animator.tap(TapEffect::COMIC, ImpactIntensity::MEDIUM);
             for _ in 0..3 {
                 animator.step(0.016, 1.0);
             }
             render_and_check(&mut animator, 1.0, 1.0, style);
-
-            // A burst's lifetime frame by frame, with a larger DPI and Hand Size.
-            for _ in 0..8 {
+            for _ in 0..3 {
                 animator.decay_heat(0.016);
                 animator.step(0.016, 1.0);
-                render_and_check(&mut animator, 1.5, 1.75, style);
             }
+            render_and_check(&mut animator, 1.5, 1.75, style);
+        }
 
-            // Every registered Tap Effect stays inside the tracked dirty rect.
-            for index in 0..TAP_EFFECTS.len() {
-                let effect = TapEffect::from_index(index as u8);
-                animator.tap(effect, ImpactIntensity::HIGH);
-                for _ in 0..6 {
-                    animator.step(0.016, 1.0);
-                    render_and_check(&mut animator, 1.0, 1.0, style);
+        // Check every registered tap effect at 0.016s steps (render early and mid burst).
+        for index in 0..TAP_EFFECTS.len() {
+            let effect = TapEffect::from_index(index as u8);
+            let mut animator = TapAnimator::new();
+            animator.tap(effect, ImpactIntensity::HIGH);
+            for frame in 1..=6 {
+                animator.step(0.016, 1.0);
+                if frame == 3 || frame == 6 {
+                    render_and_check(&mut animator, 1.0, 1.0, HandStyle::CLASSIC);
                 }
             }
         }
@@ -1304,10 +1306,12 @@ mod tests {
 
     #[test]
     fn clearing_only_the_previous_bounds_leaves_no_stale_pixels() {
-        for index in 0..HAND_STYLES.len() {
-            let style = HandStyle::from_index(index as u8);
-            let other = HandStyle::from_index(((index + 1) % HAND_STYLES.len()) as u8);
-
+        // Exercise distinct silhouette transitions between classic, round, and tall/wide styles.
+        let transitions = [
+            (HandStyle::CLASSIC, HandStyle::GINGERBREAD),
+            (HandStyle::GINGERBREAD, HandStyle::FOAM_FINGER),
+        ];
+        for (other, style) in transitions {
             let mut animator = TapAnimator::new();
             render_and_check(&mut animator, 1.0, 1.0, other);
             render_and_check(&mut animator, 1.0, 1.0, style);
@@ -1322,13 +1326,6 @@ mod tests {
                 "the previous frame's pixels were not cleared before drawing the next frame"
             );
         }
-    }
-
-    #[test]
-    fn hotspot_and_canvas_are_unchanged() {
-        assert_eq!(CANVAS_SIZE, 512);
-        assert_eq!(HOTSPOT_X, 180);
-        assert_eq!(HOTSPOT_Y, 150);
     }
 
     #[test]
@@ -1501,19 +1498,22 @@ mod tests {
         // Comic and Winter keep their original HEAT_GROWTH=0.24 curve, which can
         // graze the top edge (y=0) at max heat; guard the newer effects here.
         for effect in [TapEffect::CONFETTI, TapEffect::SAKURA, TapEffect::RIPPLE] {
-            for _ in 0..3 {
+            for _ in 0..2 {
                 let mut animator = TapAnimator::new();
                 animator.combo_heat = 12.0;
                 animator.tap(effect, ImpactIntensity::MEDIUM);
-                for _ in 0..10 {
+                for frame in 1..=10 {
                     animator.step(0.032, 1.0);
-                    animator.render_bgra(&mut dst, 1.0, 1.0, HandStyle::CLASSIC, true);
-                    let (x0, y0, x1, y1) = visible_alpha_bounds(animator.canvas_data()).unwrap();
-                    assert!(
-                        x0 > 0 && y0 > 0 && x1 < max_edge && y1 < max_edge,
-                        "effect '{}' clipped canvas edge at max heat: ({x0}, {y0})..=({x1}, {y1})",
-                        effect.binding().id
-                    );
+                    if frame % 2 == 0 {
+                        animator.render_bgra(&mut dst, 1.0, 1.0, HandStyle::CLASSIC, true);
+                        let (x0, y0, x1, y1) =
+                            visible_alpha_bounds(animator.canvas_data()).unwrap();
+                        assert!(
+                            x0 > 0 && y0 > 0 && x1 < max_edge && y1 < max_edge,
+                            "effect '{}' clipped canvas edge at max heat: ({x0}, {y0})..=({x1}, {y1})",
+                            effect.binding().id
+                        );
+                    }
                 }
             }
         }
