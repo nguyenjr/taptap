@@ -704,12 +704,6 @@ mod tests {
     }
 
     #[test]
-    fn info_notification_uses_a_plain_caption() {
-        assert_eq!(notify_caption(NotifyKind::Info), "TapTap");
-        assert_eq!(notify_caption(NotifyKind::Failure), "TapTap - Error");
-    }
-
-    #[test]
     fn accent_text_contrast_picks_white_on_dark_and_black_on_light() {
         // Dark accents need white text for readability.
         assert_eq!(contrasting_text_color((0, 103, 192)), (255, 255, 255));

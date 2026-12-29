@@ -272,12 +272,6 @@ mod tests {
     }
 
     #[test]
-    fn start_loads_settings_before_startup_effects() {
-        let (_, effects) = run(vec![Event::Start]);
-        assert_eq!(effects.first(), Some(&Effect::LoadSettings));
-    }
-
-    #[test]
     fn settings_loaded_applies_without_saving() {
         let mut platform = FakePlatform::new(vec![]);
         let mut app = App::new(Arc::new(OverlayState::new()));

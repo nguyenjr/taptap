@@ -2,6 +2,7 @@ name: checks
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 jobs:
@@ -17,9 +18,19 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked -- --skip menu_quit_event_is_delivered_on_the_first_message
-      - run: cargo build --release --locked
       - uses: taiki-e/install-action@cargo-audit
       - run: cargo audit
+
+  build_release:
+    name: release build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
       - uses: actions/upload-artifact@v7
         with:
           name: taptap
