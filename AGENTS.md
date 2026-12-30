@@ -7,7 +7,7 @@ Windows-only Rust app: Win32 overlay driven by the `windows` 0.58 crate. Require
 - One-time setup: `git config core.hooksPath .githooks` enables `.githooks/pre-commit` (rejects direct commits on `main`) and `.githooks/pre-push` (rejects direct pushes to `main`).
 - `cargo build --release` — shippable binary at `target\release\taptap.exe`. Release enables `windows_subsystem = "windows"` (no console) and speed optimization (`opt-level = 3`), with LTO, `codegen-units = 1` and strip.
 - `cargo run` / `cargo build` — debug keeps a console. `Effect::Notify` shows user-visible messages in a message box; debug builds also print failures to `eprintln!`.
-- `cargo test` — all tests are inline `#[cfg(test)] mod tests` in `src/*.rs`; there are no integration tests.
+- `cargo test` — all tests are inline `#[cfg(test)] mod tests` in `src/**/*.rs`; there are no integration tests.
   - `cargo test app::tests` — pure state-machine tests via `FakePlatform`; no GUI needed.
   - `cargo test settings::tests` — temp-dir files, safe.
   - `cargo test menu_quit_event_is_delivered_on_the_first_message` (`tray.rs`) — real tray/message-loop test; needs a desktop session and posts `WM_QUIT` after 300 ms, so it can hang headless.
@@ -30,3 +30,4 @@ Windows-only Rust app: Win32 overlay driven by the `windows` 0.58 crate. Require
 - Issues/specs live under `.scratch/<feature-slug>/`: `spec.md` plus one `issues/NN-slug.md` per ticket, numbered from 01. `.scratch/` is gitignored — these files are local-only. See `docs/agents/issue-tracker.md`.
 - Triage `Status:` roles: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
 - Before domain work, follow `docs/agents/domain.md`.
+- In fan-out triage workflows, treat `flash_lite` strictly as a first-pass filter with parent verification; use `flash` when trusting classification verdicts directly.
