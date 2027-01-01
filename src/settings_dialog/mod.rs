@@ -283,7 +283,6 @@ pub(crate) enum SettingsIntent {
     Close,
     RestoreDefaults,
     ToggleHand,
-    ResizeDropdown(usize),
     ReadControls,
     CommitEdit(usize),
     StartCapture(usize),
@@ -307,11 +306,10 @@ pub(crate) fn settings_intent(id: usize, notification: usize) -> SettingsIntent 
         }
         ID_SHOW_HAND_TOGGLE if notification == BN_CLICKED as usize => SettingsIntent::ToggleHand,
         ID_STYLE_COMBO | ID_SOUND_COMBO | ID_EFFECT_COMBO
-            if notification == CBN_DROPDOWN as usize =>
+            if notification == CBN_SELCHANGE as usize =>
         {
-            SettingsIntent::ResizeDropdown(id)
+            SettingsIntent::ReadControls
         }
-        ID_STYLE_COMBO | ID_SOUND_COMBO | ID_EFFECT_COMBO => SettingsIntent::ReadControls,
         ID_SIZE_LABEL | ID_VOLUME_LABEL if notification == EN_KILLFOCUS as usize => {
             SettingsIntent::CommitEdit(id)
         }
@@ -1173,16 +1171,6 @@ impl SettingsDialog {
                     self.sync_show_hand_toggle();
                     return SettingsMessage::Event(Event::SettingsChanged(self.draft));
                 }
-                SettingsIntent::ResizeDropdown(id) => {
-                    let combo = match id {
-                        ID_STYLE_COMBO => self.style_combo,
-                        ID_SOUND_COMBO => self.sound_combo,
-                        ID_EFFECT_COMBO => self.effect_combo,
-                        _ => unreachable!("ResizeDropdown only targets combo boxes"),
-                    };
-                    resize_combo_dropdown(combo);
-                    return SettingsMessage::Handled;
-                }
                 SettingsIntent::ReadControls => {
                     return SettingsMessage::Event(self.read_controls());
                 }
@@ -1308,6 +1296,9 @@ impl SettingsDialog {
                 return SettingsMessage::Handled;
             }
             if vk == VK_RETURN.0 as u32 {
+                if self.is_open_combo(raw.hwnd) {
+                    return SettingsMessage::Ignored;
+                }
                 let id = unsafe { GetDlgCtrlID(raw.hwnd) } as usize;
                 if id == ID_CLOSE
                     || id == ID_RESTORE_DEFAULTS
@@ -1411,6 +1402,10 @@ impl SettingsDialog {
     /// Read the final control values and hide the dialog: the commit for both
     /// the Close button and the window's close box.
     pub(crate) fn commit_and_close(&mut self) -> Event {
+        let focused = unsafe { GetFocus() };
+        if !focused.0.is_null() && (focused == self.size_label || focused == self.volume_label) {
+            let _ = self.commit_percentage_edit(focused);
+        }
         let event = self.read_controls();
         self.close();
         event
@@ -1526,21 +1521,24 @@ mod tests {
     #[test]
     pub(crate) fn settings_controls_route_by_notification() {
         assert_eq!(
-            settings_intent(ID_STYLE_COMBO, CBN_DROPDOWN as usize),
-            SettingsIntent::ResizeDropdown(ID_STYLE_COMBO)
+            settings_intent(ID_STYLE_COMBO, CBN_SELCHANGE as usize),
+            SettingsIntent::ReadControls
         );
         assert_eq!(
             settings_intent(ID_SOUND_COMBO, CBN_SELCHANGE as usize),
             SettingsIntent::ReadControls
         );
         assert_eq!(
-            settings_intent(ID_EFFECT_COMBO, CBN_DROPDOWN as usize),
-            SettingsIntent::ResizeDropdown(ID_EFFECT_COMBO)
-        );
-        assert_eq!(
             settings_intent(ID_EFFECT_COMBO, CBN_SELCHANGE as usize),
             SettingsIntent::ReadControls
         );
+        for notification in [CBN_DROPDOWN, CBN_SETFOCUS, CBN_KILLFOCUS, CBN_CLOSEUP] {
+            assert_eq!(
+                settings_intent(ID_STYLE_COMBO, notification as usize),
+                SettingsIntent::Ignore,
+                "combo notification {notification} should be ignored"
+            );
+        }
         assert_eq!(
             settings_intent(ID_SIZE_LABEL, EN_KILLFOCUS as usize),
             SettingsIntent::CommitEdit(ID_SIZE_LABEL)
@@ -2606,6 +2604,25 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pixmap_rgba(&sec_rest, 68, 16), (0, 0, 0, 0));
+
+        // Secondary button focused over Mica keeps transparent interior and opaque focus ring.
+        let sec_focused = render_button_pixmap(
+            136,
+            32,
+            ButtonRole::Secondary,
+            ButtonVisualState {
+                focused: true,
+                show_focus_rect: true,
+                ..Default::default()
+            },
+            theme,
+        )
+        .unwrap();
+        assert_eq!(pixmap_rgba(&sec_focused, 68, 16), (0, 0, 0, 0));
+        assert!(
+            (0..6).any(|y| pixmap_rgba(&sec_focused, 68, y).3 > 0),
+            "focused secondary button over Mica must draw a visible top focus ring"
+        );
 
         // Secondary button hovered over Mica has opaque hover pill inside and transparent corners.
         let sec_hov = render_button_pixmap(

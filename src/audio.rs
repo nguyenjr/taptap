@@ -1,25 +1,24 @@
 use crate::settings::{SoundPreset, CLICK_SOUNDS};
 use rand::RngExt;
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Source};
-use std::io::Cursor;
+use rodio::buffer::SamplesBuffer;
+use rodio::{DeviceSinkBuilder, MixerDeviceSink, Source};
+use std::num::NonZero;
+
+const SAMPLE_RATE: u32 = 44100;
 
 pub struct AudioEngine {
     sink: Option<MixerDeviceSink>,
-    wav_data: Vec<Vec<u8>>,
+    buffers: Vec<SamplesBuffer>,
 }
 
 impl AudioEngine {
     pub fn new() -> Self {
-        let wav_data = build_wav_data();
+        let buffers = build_sound_buffers();
         let sink = DeviceSinkBuilder::open_default_sink().ok().map(|mut sink| {
             sink.log_on_drop(false);
             sink
         });
-        Self { sink, wav_data }
-    }
-
-    fn wav(&self, preset: SoundPreset) -> &[u8] {
-        &self.wav_data[preset.as_index()]
+        Self { sink, buffers }
     }
 
     pub fn play_tap(&self, combo_heat: f32, preset: SoundPreset, volume: u8) {
@@ -29,21 +28,23 @@ impl AudioEngine {
         let Some(ref sink) = self.sink else {
             return;
         };
-        let cursor = Cursor::new(self.wav(preset).to_vec());
+        let source = self.buffers[preset.as_index()].clone();
+        let mut rng = rand::rng();
+        let jitter: f32 = rng.random_range(-0.04..0.04);
+        let pitch = (1.0 + (combo_heat * 0.04).min(0.45) + jitter).max(0.8);
+        let level = (0.7 + (combo_heat * 0.08).min(0.8)).min(1.5) * (volume as f32 / 100.0);
 
-        if let Ok(source) = Decoder::new_wav(cursor) {
-            let mut rng = rand::rng();
-            let jitter: f32 = rng.random_range(-0.04..0.04);
-            let pitch = (1.0 + (combo_heat * 0.04).min(0.45) + jitter).max(0.8);
-            let level = (0.7 + (combo_heat * 0.08).min(0.8)).min(1.5) * (volume as f32 / 100.0);
-
-            sink.mixer().add(source.speed(pitch).amplify(level));
-        }
+        sink.mixer().add(source.speed(pitch).amplify(level));
     }
 }
 
-fn build_wav_data() -> Vec<Vec<u8>> {
-    CLICK_SOUNDS.iter().map(|binding| (binding.wav)()).collect()
+fn build_sound_buffers() -> Vec<SamplesBuffer> {
+    let channels = NonZero::new(1).expect("non-zero channel count");
+    let sample_rate = NonZero::new(SAMPLE_RATE).expect("non-zero sample rate");
+    CLICK_SOUNDS
+        .iter()
+        .map(|binding| SamplesBuffer::new(channels, sample_rate, (binding.samples)()))
+        .collect()
 }
 
 struct SoundParams {
@@ -64,14 +65,13 @@ fn next_noise(state: &mut u32) -> f32 {
     ((*state >> 8) as f32 / 8_388_608.0) - 1.0
 }
 
-fn generate_wav(params: &SoundParams) -> Vec<u8> {
-    let sample_rate = 44100u32;
-    let num_samples = (sample_rate as f32 * params.duration) as usize;
+fn generate_samples(params: &SoundParams) -> Vec<f32> {
+    let num_samples = (SAMPLE_RATE as f32 * params.duration) as usize;
     let mut pcm = Vec::with_capacity(num_samples);
     let mut noise_state = 0x9E37_79B9u32;
 
     for i in 0..num_samples {
-        let t = i as f32 / sample_rate as f32;
+        let t = i as f32 / SAMPLE_RATE as f32;
         let freq = params.base_freq + params.sweep_freq * (-t * params.pitch_decay).exp();
         let env = (-t * params.amplitude_decay).exp();
         let click_transient = (-t * params.transient_decay).exp() * params.transient_gain;
@@ -82,16 +82,15 @@ fn generate_wav(params: &SoundParams) -> Vec<u8> {
         };
         let signal =
             ((2.0 * std::f32::consts::PI * freq * t).sin() + click_transient) * env + noise;
-        let sample = (signal * params.amplitude).clamp(-32767.0, 32767.0) as i16;
+        let sample = (signal * params.amplitude).clamp(-32767.0, 32767.0) / 32768.0;
         pcm.push(sample);
     }
 
-    encode_wav(&pcm)
+    pcm
 }
 
-fn generate_jingle_bell_pcm() -> Vec<i16> {
-    let sample_rate = 44100u32;
-    let num_samples = (sample_rate as f32 * 0.32) as usize;
+fn generate_jingle_bell_samples() -> Vec<f32> {
+    let num_samples = (SAMPLE_RATE as f32 * 0.32) as usize;
     let partials = [
         (1.0f32, 1.0f32, 16.0f32),
         (1.51, 0.55, 20.0),
@@ -104,7 +103,7 @@ fn generate_jingle_bell_pcm() -> Vec<i16> {
     let mut noise_state = 0x9E37_79B9u32;
 
     for i in 0..num_samples {
-        let t = i as f32 / sample_rate as f32;
+        let t = i as f32 / SAMPLE_RATE as f32;
         let white = next_noise(&mut noise_state);
         let mut signal = 0.0f32;
 
@@ -122,36 +121,14 @@ fn generate_jingle_bell_pcm() -> Vec<i16> {
             strike += white * 0.22 * (-age * 180.0).exp();
             signal += strike * level;
         }
-        let sample = (signal * 0.2 * 26000.0).clamp(-32767.0, 32767.0) as i16;
+        let sample = (signal * 0.2 * 26000.0).clamp(-32767.0, 32767.0) / 32768.0;
         pcm.push(sample);
     }
     pcm
 }
 
-fn encode_wav(pcm: &[i16]) -> Vec<u8> {
-    let sample_rate = 44100u32;
-    let data_len = (pcm.len() * 2) as u32;
-    let mut wav = Vec::with_capacity(44 + data_len as usize);
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&sample_rate.to_le_bytes());
-    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
-    wav.extend_from_slice(&2u16.to_le_bytes());
-    wav.extend_from_slice(&16u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_len.to_le_bytes());
-    for s in pcm {
-        wav.extend_from_slice(&s.to_le_bytes());
-    }
-    wav
-}
-
-pub(crate) fn wood_wav() -> Vec<u8> {
-    generate_wav(&SoundParams {
+pub(crate) fn wood_samples() -> Vec<f32> {
+    generate_samples(&SoundParams {
         duration: 0.045,
         base_freq: 190.0,
         sweep_freq: 760.0,
@@ -165,8 +142,8 @@ pub(crate) fn wood_wav() -> Vec<u8> {
     })
 }
 
-pub(crate) fn click_wav() -> Vec<u8> {
-    generate_wav(&SoundParams {
+pub(crate) fn click_samples() -> Vec<f32> {
+    generate_samples(&SoundParams {
         duration: 0.022,
         base_freq: 1500.0,
         sweep_freq: 1500.0,
@@ -180,8 +157,8 @@ pub(crate) fn click_wav() -> Vec<u8> {
     })
 }
 
-pub(crate) fn bell_wav() -> Vec<u8> {
-    generate_wav(&SoundParams {
+pub(crate) fn bell_samples() -> Vec<f32> {
+    generate_samples(&SoundParams {
         duration: 0.22,
         base_freq: 720.0,
         sweep_freq: 480.0,
@@ -195,8 +172,8 @@ pub(crate) fn bell_wav() -> Vec<u8> {
     })
 }
 
-pub(crate) fn pop_wav() -> Vec<u8> {
-    generate_wav(&SoundParams {
+pub(crate) fn pop_samples() -> Vec<f32> {
+    generate_samples(&SoundParams {
         duration: 0.075,
         base_freq: 90.0,
         sweep_freq: 420.0,
@@ -210,14 +187,15 @@ pub(crate) fn pop_wav() -> Vec<u8> {
     })
 }
 
-pub(crate) fn jingle_wav() -> Vec<u8> {
-    encode_wav(&generate_jingle_bell_pcm())
+pub(crate) fn jingle_samples() -> Vec<f32> {
+    generate_jingle_bell_samples()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{build_wav_data, generate_jingle_bell_pcm, AudioEngine};
+    use super::{build_sound_buffers, generate_jingle_bell_samples, AudioEngine, SAMPLE_RATE};
     use crate::settings::{SoundPreset, CLICK_SOUNDS};
+    use rodio::Source;
 
     #[test]
     fn every_sound_round_trips_id_and_index() {
@@ -234,24 +212,33 @@ mod tests {
     }
 
     #[test]
-    fn one_wav_buffer_per_sound() {
-        let wav_data = build_wav_data();
-        assert_eq!(wav_data.len(), CLICK_SOUNDS.len());
+    fn one_sample_buffer_per_sound() {
+        let buffers = build_sound_buffers();
+        assert_eq!(buffers.len(), CLICK_SOUNDS.len());
         for (index, binding) in CLICK_SOUNDS.iter().enumerate() {
-            let wav = &wav_data[index];
-            assert_eq!(wav, &(binding.wav)(), "{}", binding.id);
-            assert!(wav.starts_with(b"RIFF"), "{} is not a WAV", binding.id);
+            let expected = (binding.samples)();
+            assert!(!expected.is_empty(), "{} has no samples", binding.id);
+            assert_eq!(buffers[index].channels().get(), 1);
+            assert_eq!(buffers[index].sample_rate().get(), SAMPLE_RATE);
+            let actual: Vec<f32> = buffers[index].clone().collect();
+            assert_eq!(actual, expected, "{}", binding.id);
         }
     }
 
     #[test]
     fn jingle_bell_has_two_strikes() {
-        let pcm = generate_jingle_bell_pcm();
+        let pcm = generate_jingle_bell_samples();
         assert!(pcm.len() > 10000);
-        let first = pcm[..1323].iter().map(|s| s.abs()).max().unwrap_or(0);
-        let second = pcm[3307..4630].iter().map(|s| s.abs()).max().unwrap_or(0);
-        assert!(first > 3000, "first strike too quiet: {first}");
-        assert!(second > 2000, "second strike too quiet: {second}");
+        let first = pcm[..1323].iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        let second = pcm[3307..4630]
+            .iter()
+            .map(|s| s.abs())
+            .fold(0.0f32, f32::max);
+        assert!(first > 3000.0 / 32768.0, "first strike too quiet: {first}");
+        assert!(
+            second > 2000.0 / 32768.0,
+            "second strike too quiet: {second}"
+        );
     }
 
     #[test]

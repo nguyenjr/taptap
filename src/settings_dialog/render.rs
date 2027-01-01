@@ -3,9 +3,9 @@
 
 use super::layout::*;
 use super::SettingsDialog;
-use crate::status_window::create_top_down_dib;
+use crate::status_window::{create_top_down_dib, rounded_rect_path_at};
 use crate::theme::{rgb_to_colorref, ThemeMode, ThemePalette};
-use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -65,29 +65,6 @@ pub(crate) struct RenderTheme<'a> {
     pub(crate) mode: ThemeMode,
     pub(crate) palette: &'a ThemePalette,
     pub(crate) mica_active: bool,
-}
-
-fn rounded_rect_path_at(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Option<Path> {
-    if width <= 0.0 || height <= 0.0 {
-        return None;
-    }
-    let left = x;
-    let top = y;
-    let right = x + width;
-    let bottom = y + height;
-    let r = radius.clamp(0.0, (width * 0.5).min(height * 0.5));
-    let mut builder = PathBuilder::new();
-    builder.move_to(left + r, top);
-    builder.line_to(right - r, top);
-    builder.quad_to(right, top, right, top + r);
-    builder.line_to(right, bottom - r);
-    builder.quad_to(right, bottom, right - r, bottom);
-    builder.line_to(left + r, bottom);
-    builder.quad_to(left, bottom, left, bottom - r);
-    builder.line_to(left, top + r);
-    builder.quad_to(left, top, left + r, top);
-    builder.close();
-    builder.finish()
 }
 
 /// Renders the Settings window's four rounded card surfaces, card outlines and
@@ -922,6 +899,42 @@ unsafe fn draw_toggle_button(dis: &DRAWITEMSTRUCT, state: &SettingsThemeState) {
     }
 }
 
+unsafe fn draw_composited_theme_text(
+    hwnd: HWND,
+    buf_dc: HDC,
+    font: HFONT,
+    text: &str,
+    color: (u8, u8, u8),
+    flags: DRAW_TEXT_FORMAT,
+    mut rc: RECT,
+) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    let htheme = OpenThemeData(hwnd, w!("Window"));
+    if htheme.is_invalid() {
+        return false;
+    }
+    let old_font = if !font.0.is_null() {
+        Some(SelectObject(buf_dc, font))
+    } else {
+        None
+    };
+    let opts = DTTOPTS {
+        dwSize: std::mem::size_of::<DTTOPTS>() as u32,
+        dwFlags: DTT_COMPOSITED | DTT_TEXTCOLOR,
+        crText: rgb_to_colorref(color),
+        ..Default::default()
+    };
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let ok = DrawThemeTextEx(htheme, buf_dc, 0, 0, &wide, flags, &mut rc, Some(&opts)).is_ok();
+    if let Some(old) = old_font {
+        let _ = SelectObject(buf_dc, old);
+    }
+    let _ = CloseThemeData(htheme);
+    ok
+}
+
 pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, state: &SettingsThemeState) {
     let rc = dis.rcItem;
     let w = rc.right - rc.left;
@@ -976,43 +989,20 @@ pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, state: &SettingsThe
     let hbp = BeginBufferedPaint(dis.hDC, &rc, BPBF_TOPDOWNDIB, None, &mut buf_dc);
     if hbp != 0 {
         if transparent_mica_secondary {
-            let _ = BufferedPaintClear(hbp, None);
-            if !text.is_empty() {
-                let htheme = OpenThemeData(dis.hwndItem, w!("Window"));
-                if !htheme.is_invalid() {
-                    let old_font = if !font.0.is_null() {
-                        Some(SelectObject(buf_dc, font))
-                    } else {
-                        None
-                    };
-                    let opts = DTTOPTS {
-                        dwSize: std::mem::size_of::<DTTOPTS>() as u32,
-                        dwFlags: DTT_COMPOSITED | DTT_TEXTCOLOR,
-                        crText: rgb_to_colorref(style.text),
-                        ..Default::default()
-                    };
-                    let wide: Vec<u16> = text.encode_utf16().collect();
-                    let mut text_rc = rc;
-                    let ok = DrawThemeTextEx(
-                        htheme,
-                        buf_dc,
-                        0,
-                        0,
-                        &wide,
-                        text_flags,
-                        &mut text_rc,
-                        Some(&opts),
-                    );
-                    if let Some(old) = old_font {
-                        let _ = SelectObject(buf_dc, old);
-                    }
-                    let _ = CloseThemeData(htheme);
-                    if ok.is_ok() {
-                        let _ = EndBufferedPaint(hbp, true);
-                        return;
-                    }
-                }
+            if style.focus_ring.is_some() {
+                draw_pixmap_to_hdc(buf_dc, rc.left, rc.top, &pixmap);
             } else {
+                let _ = BufferedPaintClear(hbp, None);
+            }
+            if draw_composited_theme_text(
+                dis.hwndItem,
+                buf_dc,
+                font,
+                &text,
+                style.text,
+                text_flags,
+                rc,
+            ) {
                 let _ = EndBufferedPaint(hbp, true);
                 return;
             }
@@ -1381,43 +1371,7 @@ pub(super) unsafe fn draw_owner_static(dis: &DRAWITEMSTRUCT, state: &SettingsThe
         let hbp = BeginBufferedPaint(dis.hDC, &rc, BPBF_TOPDOWNDIB, None, &mut buf_dc);
         if hbp != 0 {
             let _ = BufferedPaintClear(hbp, None);
-            if !text.is_empty() {
-                let htheme = OpenThemeData(dis.hwndItem, w!("Window"));
-                if !htheme.is_invalid() {
-                    let old_font = if !font.0.is_null() {
-                        Some(SelectObject(buf_dc, font))
-                    } else {
-                        None
-                    };
-                    let opts = DTTOPTS {
-                        dwSize: std::mem::size_of::<DTTOPTS>() as u32,
-                        dwFlags: DTT_COMPOSITED | DTT_TEXTCOLOR,
-                        crText: rgb_to_colorref(fg),
-                        ..Default::default()
-                    };
-                    let wide: Vec<u16> = text.encode_utf16().collect();
-                    let mut text_rc = rc;
-                    let ok = DrawThemeTextEx(
-                        htheme,
-                        buf_dc,
-                        0,
-                        0,
-                        &wide,
-                        flags,
-                        &mut text_rc,
-                        Some(&opts),
-                    )
-                    .is_ok();
-                    if let Some(old) = old_font {
-                        let _ = SelectObject(buf_dc, old);
-                    }
-                    let _ = CloseThemeData(htheme);
-                    if ok {
-                        let _ = EndBufferedPaint(hbp, true);
-                        return;
-                    }
-                }
-            } else {
+            if draw_composited_theme_text(dis.hwndItem, buf_dc, font, &text, fg, flags, rc) {
                 let _ = EndBufferedPaint(hbp, true);
                 return;
             }

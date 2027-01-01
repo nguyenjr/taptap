@@ -1,3 +1,4 @@
+use crate::theme::wide_text;
 use std::os::windows::process::CommandExt;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -170,10 +171,6 @@ fn reinstall_standard_cursors() -> usize {
     restored
 }
 
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 /// Keeps the hidden watchdog process attached for as long as this process runs.
 pub struct CursorWatchdog(HANDLE);
 
@@ -190,7 +187,7 @@ impl Drop for CursorWatchdog {
 pub fn spawn_watchdog() -> Option<CursorWatchdog> {
     let executable = std::env::current_exe().ok()?;
     let name = format!("Local\\TapTap_CursorWatchdog_{}", std::process::id());
-    let name_wide = wide(&name);
+    let name_wide = wide_text(&name);
     let mutex = unsafe { CreateMutexW(None, true, PCWSTR(name_wide.as_ptr())) }.ok()?;
     let mut command = std::process::Command::new(executable);
     command
@@ -223,7 +220,7 @@ fn parse_watchdog_name(mut args: impl Iterator<Item = std::ffi::OsString>) -> Op
 
 /// Waits for the parent process to end, then restores the System Cursors.
 pub fn run_watchdog(name: &str) {
-    let name_wide = wide(name);
+    let name_wide = wide_text(name);
     unsafe {
         for _ in 0..100 {
             if let Ok(mutex) = OpenMutexW(
@@ -261,7 +258,7 @@ fn clear_of_instances(mut running: impl FnMut() -> bool, attempts: u32, delay: D
 }
 
 fn another_instance_is_running() -> bool {
-    let name_wide = wide(crate::SINGLE_INSTANCE_MUTEX);
+    let name_wide = wide_text(crate::SINGLE_INSTANCE_MUTEX);
     unsafe {
         match OpenMutexW(
             SYNCHRONIZATION_SYNCHRONIZE,

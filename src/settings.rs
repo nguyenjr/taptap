@@ -219,7 +219,7 @@ pub struct ClickSoundBinding {
     pub id: &'static str,
     pub menu_id: &'static str,
     pub label: &'static str,
-    pub wav: fn() -> Vec<u8>,
+    pub samples: fn() -> Vec<f32>,
 }
 
 /// Append-only: the first row is the default Click Sound (`SoundPreset::default`).
@@ -228,31 +228,31 @@ pub const CLICK_SOUNDS: &[ClickSoundBinding] = &[
         id: "wood",
         menu_id: "sound-wood",
         label: "Wood Knock",
-        wav: crate::audio::wood_wav,
+        samples: crate::audio::wood_samples,
     },
     ClickSoundBinding {
         id: "click",
         menu_id: "sound-click",
         label: "Click",
-        wav: crate::audio::click_wav,
+        samples: crate::audio::click_samples,
     },
     ClickSoundBinding {
         id: "bell",
         menu_id: "sound-bell",
         label: "Bell",
-        wav: crate::audio::bell_wav,
+        samples: crate::audio::bell_samples,
     },
     ClickSoundBinding {
         id: "pop",
         menu_id: "sound-pop",
         label: "Pop",
-        wav: crate::audio::pop_wav,
+        samples: crate::audio::pop_samples,
     },
     ClickSoundBinding {
         id: "jingle",
         menu_id: "sound-jingle",
         label: "Jingle Bell",
-        wav: crate::audio::jingle_wav,
+        samples: crate::audio::jingle_samples,
     },
 ];
 
@@ -378,11 +378,12 @@ fn resolve_hotkeys(requests: &[(Hotkey, HotkeySpec)]) -> HotkeyMap {
         wanted[hotkey.index()] = Some(spec);
     }
     // A combination requested by more than one action is ambiguous: drop it.
+    let requested = wanted;
     for hotkey in HOTKEYS {
-        if let Some(spec) = wanted[hotkey.index()] {
+        if let Some(spec) = requested[hotkey.index()] {
             if HOTKEYS
                 .iter()
-                .filter(|other| wanted[other.index()] == Some(spec))
+                .filter(|other| requested[other.index()] == Some(spec))
                 .count()
                 > 1
             {
@@ -711,6 +712,21 @@ mod tests {
             hotkeys.spec(Hotkey::ScaleDown),
             HotkeySpec::new(MOD_CONTROL | MOD_ALT, 0x5A)
         );
+    }
+
+    #[test]
+    fn ambiguous_duplicate_hotkeys_both_fall_back_to_defaults() {
+        let dir = SettingsDir::new();
+        let file = dir.file();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "hotkey_toggle_active=3:65\nhotkey_quit=3:65\n").unwrap();
+        let hotkeys = Settings::load_from(&file).unwrap().hotkeys;
+        let defaults = HotkeyMap::default();
+        assert_eq!(
+            hotkeys.spec(Hotkey::ToggleActive),
+            defaults.spec(Hotkey::ToggleActive)
+        );
+        assert_eq!(hotkeys.spec(Hotkey::Quit), defaults.spec(Hotkey::Quit));
     }
 
     #[test]
