@@ -57,6 +57,7 @@ Cached facts about the UI dependencies. Verify against the pinned versions only 
 
 - In debug builds, set `TAPTAP_NO_HIDE_CURSOR=1` to keep the System Cursor visible while exercising the Overlay. Release builds always hide it.
 - Run `powershell -File scripts/check.ps1 -Desktop` (or `cargo test -- --ignored settings_edit_vertical_centering_probe --nocapture`) in a desktop session to exercise GUI and audio-output probes.
+- In headless `settings_dialog` tests, both `GetFocus()` and `dummy_dialog()` control handles are `HWND::default()` (null); guard `GetFocus() == self.<ctrl>` checks with `!focused.0.is_null()`.
 
 ## Desktop session
 
