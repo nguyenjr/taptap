@@ -1,7 +1,7 @@
 # Architecture
 
 - `src/main.rs` — entrypoint and startup: module wiring, the overlay window, the low-level mouse hook, `Win32Platform` (the `Platform` impl and message loop), single-instance mutex `Local\TapTap_SingleInstance_Mutex` (second launch posts `WM_APP_OPEN_SETTINGS` to focus the running instance's Settings window, falling back to an "already running" message if the window is not yet created), the UI-thread statics and `fn main`. The window-area code lives in the focused modules below.
-- `src/settings_dialog/` (`mod.rs`, `layout.rs`, `render.rs`) — the Settings dialog: `SettingsDialog`, 96-DPI card layout/typography (`layout.rs`), `tiny-skia`/GDI/DIB rendering and Mica-aware subclasses (`render.rs`), Global Hotkey capture, `settings_wnd_proc`, `settings_intent` and `SettingsDialog::handle_message` routing (`mod.rs`).
+- `src/settings_dialog/` (`mod.rs`, `layout.rs`, `render.rs`, `tests.rs`) — the Settings dialog: `SettingsDialog`, 96-DPI card layout/typography (`layout.rs`), `tiny-skia`/GDI/DIB rendering and Mica-aware subclasses (`render.rs`), Global Hotkey capture, `settings_wnd_proc`, `settings_intent` and `SettingsDialog::handle_message` routing (`mod.rs`), and unit/desktop tests (`tests.rs`).
 - `src/status_window.rs` — the Presentation Mode status pill (`StatusWindow`): layered click-through window, DIB + GDI text, pill shape and text composite rendered with tiny-skia and GDI `DrawTextW`, placed on the pointer's monitor at its DPI and re-placed on `WM_DPICHANGED`. `pointer_monitor_placement`, `monitor_dpi_scale`, `create_top_down_dib` and `rounded_rect_path_at` are the shared per-monitor DPI / DIB / rounded-rect helpers.
 - `src/tray.rs` — the tray icon and menu: `MenuBinding`/`MenuGroup`/`menu_bindings`, `TrayControls`, `create_tray_icon`, `menu_action`, `format_tray_tooltip` (live hover tooltip), and `tray_icon_opens_settings` (left-click opens Settings).
 - `src/render_loop.rs` — the render thread: `spawn_render_thread`/`run_render_thread`, frame pacing (`FrameDecision`, `frame_decision`, `TopmostSchedule`, `TOPMOST_PERIOD`, `RIGHT_CLICK_TOPMOST_FOLLOWUPS`, `IDLE_BACKSTOP`), topmost upkeep (`reassert_topmost`, `assert_topmost_and_record`) and the `TAPTAP_PROFILE` frame profiler (`FrameProfiler`, `frame_summary`).
@@ -31,7 +31,16 @@
 - `HOTKEY_CAPTURE_ACTIVE` / `PRESENTATION_HOTKEY_REGISTERED` / `OVERLAY_HWND` / `INPUT_PAUSED` / `COMMON_CONTROLS` — the UI-thread statics (kept here per `CODING_STANDARDS.md`). `WM_DPICHANGED` is forwarded from `settings_wnd_proc` and `wnd_proc` as `WM_APP + WM_DPICHANGED` so the message loop runs `relayout` / `StatusWindow::dpi_changed`; `WM_APP_POINTER_MONITOR_CHANGED` moves the visible status pill when the pointer crosses monitors.
 - `SINGLE_INSTANCE_MUTEX` and `fn main` — startup, single instance, watchdog dispatch.
 
-The other regions moved out a step at a time: `settings_dialog.rs` (Settings window), `status_window.rs` (Presentation Mode pill), `tray.rs` (tray icon and menu), `render_loop.rs` (render thread and pacing) and `theme.rs` (theme detection and notifications).
+The other regions moved out a step at a time: `settings_dialog/` (Settings window), `status_window.rs` (Presentation Mode pill), `tray.rs` (tray icon and menu), `render_loop.rs` (render thread and pacing) and `theme.rs` (theme detection and notifications).
+
+## settings_dialog landmarks
+
+`src/settings_dialog/` splits Win32 routing, layout, rendering, and tests; `git grep` these symbols rather than reading whole files:
+
+- `mod.rs`: `settings_wnd_proc` (synchronous `WM_DRAWITEM`/`WM_NOTIFY`/`CBN_DROPDOWN` and forwarded messages), `settings_intent` (`WM_COMMAND` notification routing), `SettingsDialog::handle_message` (async commands, sliders, Tab/Enter/Escape, hotkey capture), `SettingsDialog::relayout`, `SettingsDialog::commit_and_close`.
+- `layout.rs`: `settings_control_specs` (96-DPI card and control geometry), `resolve_font_face` / `font_spec`, `edit_vertical_padding`, `center_window_in_work_area`, `control_tooltip_text`.
+- `render.rs`: `render_cards_pixmap` (cached Mica card surface), `render_button_pixmap` / `button_style`, `render_toggle_pixmap`, `render_combo_pixmap` / `combo_face_style`, `render_trackbar_pixmap`, `is_edit_direct_dc_message` (buffered-paint Edit subclass).
+- `tests.rs`: `#[cfg(test)]` unit tests and `settings_edit_vertical_centering_probe` (`--ignored` desktop probe).
 
 ## Adding a Hand Style or Tap Effect
 

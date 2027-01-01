@@ -6,8 +6,10 @@ Read during review. These are judgement calls; mechanical rules belong in `cargo
 
 - `src/app.rs` maps events to commands and emits effects. It holds no state of its own; event routing stays here.
 - State rules and per-session bookkeeping live in `src/overlay_state.rs`.
-- Win32 fan-out lives in `src/main.rs` and its focused window modules (`settings_dialog.rs`, `status_window.rs`, `tray.rs`, `render_loop.rs`, `theme.rs`).
+- Win32 fan-out lives in `src/main.rs` and its focused window modules (`settings_dialog/`, `status_window.rs`, `tray.rs`, `render_loop.rs`, `theme.rs`).
 - Win32/UI-thread facts (hotkey registration results, capture in progress) stay as statics in `src/main.rs`; `overlay_state.rs` holds only the user-visible Overlay State plus failure-message dedup.
+- Match explicit `WM_COMMAND` notification codes (`BN_CLICKED`, `CBN_SELCHANGE`, `EN_KILLFOCUS`) rather than catch-all control-ID arms; when a `wnd_proc` handles a message synchronously, remove any duplicate async handler in the message loop.
+- Reuse shared Win32 and `tiny-skia` helpers (`theme.rs` font lookup, `cursor.rs` `wide_text`, `status_window.rs` DIB/DPI/`rounded_rect_path_at`) instead of duplicating them in window modules.
 
 ## Language
 

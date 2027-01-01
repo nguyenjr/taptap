@@ -4,4 +4,7 @@ if [ "$branch" = "main" ]; then
   echo "pre-commit: direct commits on main are forbidden; create a feature/<slug> branch" >&2
   exit 1
 fi
+if git diff --cached --name-only -- '*.rs' | grep -q .; then
+  cargo fmt --check || exit 1
+fi
 exit 0
