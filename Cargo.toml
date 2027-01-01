@@ -7,7 +7,7 @@ edition = "2021"
 crossbeam-channel = "0.5"
 rand = "0.10"
 resvg = { version = "0.51", default-features = false }
-rodio = { version = "0.23", default-features = false, features = ["playback", "wav"] }
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
 tiny-skia = "0.12"
 tray-icon = { version = "0.29", default-features = false }
 muda = { version = "0.22", default-features = false }

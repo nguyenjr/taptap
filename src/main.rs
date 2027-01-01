@@ -226,6 +226,7 @@ impl Drop for WakeEvent {
 struct HookContext {
     state: Arc<OverlayState>,
     running: AtomicBool,
+    dpi_dirty: AtomicBool,
     mouse_x: AtomicI32,
     mouse_y: AtomicI32,
     input_tx: Sender<InputEvent>,
@@ -246,6 +247,7 @@ impl HookContext {
         Self {
             state,
             running: AtomicBool::new(true),
+            dpi_dirty: AtomicBool::new(false),
             mouse_x: AtomicI32::new(initial_cursor.x),
             mouse_y: AtomicI32::new(initial_cursor.y),
             input_tx,
@@ -258,6 +260,15 @@ impl HookContext {
             self.mouse_x.load(Ordering::Relaxed),
             self.mouse_y.load(Ordering::Relaxed),
         )
+    }
+
+    fn invalidate_dpi(&self) {
+        self.dpi_dirty.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    fn take_dpi_dirty(&self) -> bool {
+        self.dpi_dirty.swap(false, Ordering::AcqRel)
     }
 
     fn wake(&self) {
@@ -349,6 +360,15 @@ fn is_theme_change_message(message: u32) -> bool {
     )
 }
 
+fn should_forward_overlay_theme_change(hwnd_raw: isize, overlay_raw: isize, msg: u32) -> bool {
+    overlay_raw != 0
+        && hwnd_raw == overlay_raw
+        && matches!(
+            msg,
+            WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED
+        )
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -359,7 +379,27 @@ unsafe extern "system" fn wnd_proc(
         let _ = PostMessageW(hwnd, WM_APP + WM_DPICHANGED, wparam, LPARAM(0));
         return LRESULT(0);
     }
+    if should_forward_overlay_theme_change(
+        hwnd.0 as isize,
+        OVERLAY_HWND.load(Ordering::Acquire),
+        msg,
+    ) {
+        let _ = PostMessageW(hwnd, WM_APP + msg, WPARAM(0), LPARAM(0));
+    }
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+fn should_deliver_mouse_hook_event(overlay_active: bool, input_paused: bool) -> bool {
+    overlay_active && !input_paused
+}
+
+fn should_suppress_mouse_click(
+    has_click: bool,
+    suppresses_clicks: bool,
+    presentation_hotkey_registered: bool,
+    input_paused: bool,
+) -> bool {
+    has_click && suppresses_clicks && presentation_hotkey_registered && !input_paused
 }
 
 unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -382,20 +422,23 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
             None
         };
 
-        if let Some(animation) = animation {
-            if ctx.state.active() {
+        let active = ctx.state.active();
+        let paused = INPUT_PAUSED.load(Ordering::Relaxed);
+        if should_deliver_mouse_hook_event(active, paused) {
+            if let Some(animation) = animation {
                 let _ = ctx.input_tx.try_send(animation);
             }
+            // Publish everything first, then wake: an auto-reset wait can consume
+            // the wake before the event is queued if the order were reversed.
+            ctx.wake();
         }
 
-        // Publish everything first, then wake: an auto-reset wait can consume
-        // the wake before the event is queued if the order were reversed.
-        ctx.wake();
-
-        if animation.is_some()
-            && ctx.state.suppresses_clicks()
-            && PRESENTATION_HOTKEY_REGISTERED.load(Ordering::SeqCst)
-        {
+        if should_suppress_mouse_click(
+            animation.is_some(),
+            ctx.state.suppresses_clicks(),
+            PRESENTATION_HOTKEY_REGISTERED.load(Ordering::SeqCst),
+            paused,
+        ) {
             return LRESULT(1);
         }
     }
@@ -694,6 +737,10 @@ impl Platform for Win32Platform {
             // Settings) and posts `WM_APP + WM_DPICHANGED` to reach this loop.
             if self.msg.message == WM_APP + WM_DPICHANGED {
                 let hwnd = self.msg.hwnd;
+                if hwnd == self.hwnd {
+                    self.hook_ctx.invalidate_dpi();
+                    continue;
+                }
                 if let Some(dialog) = self.settings_dialog.as_mut() {
                     if hwnd == dialog.hwnd() {
                         if let Some((dpi, suggested)) = dialog.take_pending_dpi() {
@@ -1176,6 +1223,48 @@ mod tests {
         assert!(!is_theme_change_message(WM_APP_PAUSE_INPUT));
         assert!(!is_theme_change_message(WM_APP + WM_DPICHANGED));
         assert!(!is_theme_change_message(WM_COMMAND));
+
+        // Only the overlay window forwards top-level theme broadcasts in wnd_proc.
+        assert!(should_forward_overlay_theme_change(
+            100,
+            100,
+            WM_SETTINGCHANGE
+        ));
+        assert!(should_forward_overlay_theme_change(
+            100,
+            100,
+            WM_THEMECHANGED
+        ));
+        assert!(should_forward_overlay_theme_change(
+            100,
+            100,
+            WM_DWMCOLORIZATIONCOLORCHANGED
+        ));
+        assert!(!should_forward_overlay_theme_change(
+            200,
+            100,
+            WM_SETTINGCHANGE
+        ));
+        assert!(!should_forward_overlay_theme_change(0, 0, WM_SETTINGCHANGE));
+        assert!(!should_forward_overlay_theme_change(
+            100,
+            100,
+            WM_DPICHANGED
+        ));
+    }
+
+    #[test]
+    fn mouse_hook_skips_delivery_and_suppression_when_inactive_or_paused() {
+        assert!(should_deliver_mouse_hook_event(true, false));
+        assert!(!should_deliver_mouse_hook_event(false, false));
+        assert!(!should_deliver_mouse_hook_event(true, true));
+        assert!(!should_deliver_mouse_hook_event(false, true));
+
+        assert!(should_suppress_mouse_click(true, true, true, false));
+        assert!(!should_suppress_mouse_click(true, true, true, true));
+        assert!(!should_suppress_mouse_click(true, true, false, false));
+        assert!(!should_suppress_mouse_click(true, false, true, false));
+        assert!(!should_suppress_mouse_click(false, true, true, false));
     }
 
     #[test]

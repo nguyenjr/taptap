@@ -229,7 +229,38 @@ fn composite_status_text(panel: &mut [u8], coverage: &[u8], text_rgb: (u8, u8, u
     }
 }
 
-fn rounded_rect_path_at(
+/// Builds a rounded-rectangle vector path at `(x, y)` with size `width x height`
+/// and corner `radius`, clamped safely to the rectangle dimensions.
+pub(crate) fn rounded_rect_path_at(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    radius: f32,
+) -> Option<Path> {
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let left = x;
+    let top = y;
+    let right = x + width;
+    let bottom = y + height;
+    let r = radius.clamp(0.0, (width * 0.5).min(height * 0.5));
+    let mut builder = PathBuilder::new();
+    builder.move_to(left + r, top);
+    builder.line_to(right - r, top);
+    builder.quad_to(right, top, right, top + r);
+    builder.line_to(right, bottom - r);
+    builder.quad_to(right, bottom, right - r, bottom);
+    builder.line_to(left + r, bottom);
+    builder.quad_to(left, bottom, left, bottom - r);
+    builder.line_to(left, top + r);
+    builder.quad_to(left, top, left + r, top);
+    builder.close();
+    builder.finish()
+}
+
+fn rounded_rect_path_inset_at(
     left: f32,
     top: f32,
     width: f32,
@@ -237,31 +268,13 @@ fn rounded_rect_path_at(
     radius: f32,
     inset: f32,
 ) -> Option<Path> {
-    let l = left + inset;
-    let t = top + inset;
-    let r = (left + width - inset).max(l);
-    let b = (top + height - inset).max(t);
-    let rad = (radius - inset).max(0.0);
-    let mut builder = PathBuilder::new();
-    builder.move_to(l + rad, t);
-    builder.line_to(r - rad, t);
-    builder.quad_to(r, t, r, t + rad);
-    builder.line_to(r, b - rad);
-    builder.quad_to(r, b, r - rad, b);
-    builder.line_to(l + rad, b);
-    builder.quad_to(l, b, l, b - rad);
-    builder.line_to(l, t + rad);
-    builder.quad_to(l, t, l + rad, t);
-    builder.close();
-    builder.finish()
-}
-
-fn rounded_rect_path(width: f32, height: f32, radius: f32) -> Option<Path> {
-    rounded_rect_path_at(0.0, 0.0, width, height, radius, 0.0)
-}
-
-fn rounded_rect_path_inset(width: f32, height: f32, radius: f32, inset: f32) -> Option<Path> {
-    rounded_rect_path_at(0.0, 0.0, width, height, radius, inset)
+    rounded_rect_path_at(
+        left + inset,
+        top + inset,
+        width - inset * 2.0,
+        height - inset * 2.0,
+        (radius - inset).max(0.0),
+    )
 }
 
 pub(crate) struct StatusWindow {
@@ -489,16 +502,23 @@ impl StatusWindow {
                 .expect("Failed to allocate status pixmap");
             pixmap.fill(Color::TRANSPARENT);
             let radius = (self.height as f32) * 0.28;
-            if let Some(path) = rounded_rect_path(self.width as f32, self.height as f32, radius) {
+            if let Some(path) =
+                rounded_rect_path_at(0.0, 0.0, self.width as f32, self.height as f32, radius)
+            {
                 let mut paint = Paint::default();
                 let (r, g, b, a) = palette.pill_bg;
                 paint.set_color_rgba8(r, g, b, a);
                 paint.anti_alias = true;
                 pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::default(), None);
             }
-            if let Some(border_path) =
-                rounded_rect_path_inset(self.width as f32, self.height as f32, radius, 0.5)
-            {
+            if let Some(border_path) = rounded_rect_path_inset_at(
+                0.0,
+                0.0,
+                self.width as f32,
+                self.height as f32,
+                radius,
+                0.5,
+            ) {
                 let mut paint = Paint::default();
                 let (r, g, b, a) = palette.pill_border;
                 paint.set_color_rgba8(r, g, b, a);
@@ -511,7 +531,7 @@ impl StatusWindow {
             }
 
             if let Some(keycap_path) =
-                rounded_rect_path_at(keycap_x, keycap_y, keycap_w, keycap_h, keycap_radius, 0.0)
+                rounded_rect_path_at(keycap_x, keycap_y, keycap_w, keycap_h, keycap_radius)
             {
                 let mut paint = Paint::default();
                 let (r, g, b) = palette.keycap_bg;
@@ -525,9 +545,14 @@ impl StatusWindow {
                     None,
                 );
             }
-            if let Some(keycap_border) =
-                rounded_rect_path_at(keycap_x, keycap_y, keycap_w, keycap_h, keycap_radius, 0.5)
-            {
+            if let Some(keycap_border) = rounded_rect_path_inset_at(
+                keycap_x,
+                keycap_y,
+                keycap_w,
+                keycap_h,
+                keycap_radius,
+                0.5,
+            ) {
                 let mut paint = Paint::default();
                 let (r, g, b) = palette.keycap_border;
                 paint.set_color_rgba8(r, g, b, 255);

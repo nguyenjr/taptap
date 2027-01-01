@@ -236,6 +236,14 @@ fn initially_checked(action: MenuAction, state: OverlayStateSnapshot) -> bool {
     }
 }
 
+fn find_binding(bindings: &[MenuBinding], action: MenuAction) -> &MenuBinding {
+    bindings
+        .iter()
+        .find(|binding| binding.action == action)
+        .expect("every menu action has a binding")
+}
+
+#[cfg(test)]
 fn menu_binding(action: MenuAction) -> MenuBinding {
     menu_bindings()
         .into_iter()
@@ -243,19 +251,17 @@ fn menu_binding(action: MenuAction) -> MenuBinding {
         .expect("every menu action has a binding")
 }
 
-fn check_item(action: MenuAction) -> CheckMenuItem {
-    let binding = menu_binding(action);
+fn check_item(binding: &MenuBinding) -> CheckMenuItem {
     CheckMenuItem::with_id(
         MenuId::new(binding.id),
         binding.label(),
         true,
-        initially_checked(action, OverlayStateSnapshot::default()),
+        initially_checked(binding.action, OverlayStateSnapshot::default()),
         None,
     )
 }
 
-fn plain_item(action: MenuAction) -> MenuItem {
-    let binding = menu_binding(action);
+fn plain_item(binding: &MenuBinding) -> MenuItem {
     MenuItem::with_id(MenuId::new(binding.id), binding.label(), true, None)
 }
 
@@ -366,9 +372,9 @@ impl TrayControls {
 pub(crate) fn create_tray_icon() -> TrayControls {
     let menu = Menu::new();
     let bindings = menu_bindings();
-    let item_active = check_item(MenuAction::ToggleActive);
-    let item_pres = check_item(MenuAction::TogglePresentation);
-    let item_show_hand = check_item(MenuAction::ToggleHand);
+    let item_active = check_item(find_binding(&bindings, MenuAction::ToggleActive));
+    let item_pres = check_item(find_binding(&bindings, MenuAction::TogglePresentation));
+    let item_show_hand = check_item(find_binding(&bindings, MenuAction::ToggleHand));
     let _ = menu.append(&item_active);
     let _ = menu.append(&item_pres);
     let _ = menu.append(&item_show_hand);
@@ -379,7 +385,7 @@ pub(crate) fn create_tray_icon() -> TrayControls {
         .iter()
         .filter(|binding| binding.group == MenuGroup::HandSize)
         .filter_map(|binding| match binding.action {
-            MenuAction::SetScale(pct) => Some((pct, check_item(binding.action))),
+            MenuAction::SetScale(pct) => Some((pct, check_item(binding))),
             _ => None,
         })
         .collect();
@@ -387,8 +393,8 @@ pub(crate) fn create_tray_icon() -> TrayControls {
         let _ = size_submenu.append(item);
     }
     let _ = size_submenu.append(&PredefinedMenuItem::separator());
-    let item_size_up = plain_item(MenuAction::ScaleUp);
-    let item_size_down = plain_item(MenuAction::ScaleDown);
+    let item_size_up = plain_item(find_binding(&bindings, MenuAction::ScaleUp));
+    let item_size_down = plain_item(find_binding(&bindings, MenuAction::ScaleDown));
     let _ = size_submenu.append(&item_size_up);
     let _ = size_submenu.append(&item_size_down);
 
@@ -397,7 +403,7 @@ pub(crate) fn create_tray_icon() -> TrayControls {
         .iter()
         .filter(|binding| binding.group == MenuGroup::HandStyle)
         .filter_map(|binding| match binding.action {
-            MenuAction::SetHand(style) => Some((style, check_item(binding.action))),
+            MenuAction::SetHand(style) => Some((style, check_item(binding))),
             _ => None,
         })
         .collect();
@@ -410,7 +416,7 @@ pub(crate) fn create_tray_icon() -> TrayControls {
         .iter()
         .filter(|binding| binding.group == MenuGroup::TapEffect)
         .filter_map(|binding| match binding.action {
-            MenuAction::SetTapEffect(effect) => Some((effect, check_item(binding.action))),
+            MenuAction::SetTapEffect(effect) => Some((effect, check_item(binding))),
             _ => None,
         })
         .collect();
@@ -422,7 +428,7 @@ pub(crate) fn create_tray_icon() -> TrayControls {
         .iter()
         .filter(|binding| binding.group == MenuGroup::ImpactIntensity)
         .filter_map(|binding| match binding.action {
-            MenuAction::SetImpactIntensity(level) => Some((level, check_item(binding.action))),
+            MenuAction::SetImpactIntensity(level) => Some((level, check_item(binding))),
             _ => None,
         })
         .collect();
@@ -435,7 +441,7 @@ pub(crate) fn create_tray_icon() -> TrayControls {
         .iter()
         .filter(|binding| binding.group == MenuGroup::ClickSound)
         .filter_map(|binding| match binding.action {
-            MenuAction::SetSound(preset) => Some((preset, check_item(binding.action))),
+            MenuAction::SetSound(preset) => Some((preset, check_item(binding))),
             _ => None,
         })
         .collect();
@@ -448,7 +454,7 @@ pub(crate) fn create_tray_icon() -> TrayControls {
         .iter()
         .filter(|binding| binding.group == MenuGroup::Volume)
         .filter_map(|binding| match binding.action {
-            MenuAction::SetVolume(level) => Some((level, check_item(binding.action))),
+            MenuAction::SetVolume(level) => Some((level, check_item(binding))),
             _ => None,
         })
         .collect();
@@ -456,8 +462,8 @@ pub(crate) fn create_tray_icon() -> TrayControls {
         let _ = volume_submenu.append(item);
     }
 
-    let item_settings = plain_item(MenuAction::OpenSettings);
-    let item_quit = plain_item(MenuAction::Quit);
+    let item_settings = plain_item(find_binding(&bindings, MenuAction::OpenSettings));
+    let item_quit = plain_item(find_binding(&bindings, MenuAction::Quit));
     let hotkey_items = vec![
         (
             Hotkey::ToggleActive,

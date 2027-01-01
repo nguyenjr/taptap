@@ -150,6 +150,19 @@ pub(crate) enum FrameDecision {
     Paint,
 }
 
+/// Whether a pointer move alone requires repainting the Overlay: only when the
+/// Hand is shown or an Impact burst is alive. When Show Hand is off and no
+/// bursts exist, the surface is already transparent and does not need to move.
+pub(crate) fn position_change_needs_paint(show_hand: bool, has_bursts: bool) -> bool {
+    show_hand || has_bursts
+}
+
+/// Whether `UpdateLayeredWindowIndirect` should be called for this frame.
+/// Skips redundant full-canvas uploads once the surface is already transparent.
+pub(crate) fn should_present_frame(dirty_empty: bool, has_presented: bool) -> bool {
+    !dirty_empty || !has_presented
+}
+
 /// Decides between painting and blocking until the next wake.
 pub(crate) fn frame_decision(
     active: bool,
@@ -391,20 +404,43 @@ fn run_render_thread(
             let now = Instant::now();
             let snapshot = snapshot_cache.get(&ctx.state);
 
+            // A more elevated foreground window (Task Manager, an admin
+            // console) is invisible to the low-level hook, and a higher
+            // Windows Z-order band (Start Menu, Search, Quick Settings) always
+            // composites above normal `HWND_TOPMOST` windows. Pause instead so
+            // the System Cursor is restored, and resume when it is gone.
+            let should_pause = foreground.should_pause(self_elevated, snapshot.active);
+            if should_pause != input_paused {
+                input_paused = should_pause;
+                let message = if input_paused {
+                    WM_APP_PAUSE_INPUT
+                } else {
+                    WM_APP_RESUME_INPUT
+                };
+                let _ = PostMessageW(hwnd, message, WPARAM(0), LPARAM(0));
+            }
+            let overlay_active = snapshot.active && !input_paused;
+
             let mut force_topmost = false;
             while let Ok(ev) = rx.try_recv() {
                 match ev {
                     InputEvent::LeftDown => {
-                        animator.tap(snapshot.tap_effect, snapshot.impact_intensity);
-                        audio.play_tap(animator.combo_heat, snapshot.sound, snapshot.volume);
-                        force_topmost = true;
+                        if overlay_active {
+                            animator.tap(snapshot.tap_effect, snapshot.impact_intensity);
+                            audio.play_tap(animator.combo_heat, snapshot.sound, snapshot.volume);
+                            force_topmost = true;
+                        }
                     }
                     InputEvent::LeftUp => {
-                        animator.release();
-                        force_topmost = true;
+                        if overlay_active {
+                            animator.release();
+                            force_topmost = true;
+                        }
                     }
                     InputEvent::RightEvent => {
-                        topmost.arm_right_click(now);
+                        if overlay_active {
+                            topmost.arm_right_click(now);
+                        }
                     }
                     InputEvent::PreviewClickSound(preset) => {
                         audio.play_tap(0.0, preset, snapshot.volume);
@@ -424,35 +460,46 @@ fn run_render_thread(
             last_heat_tick = now;
             animator.retarget(snapshot.scale_pct as f32 / 100.0);
 
-            // A more elevated foreground window (Task Manager, an admin
-            // console) is invisible to the low-level hook, and a higher
-            // Windows Z-order band (Start Menu, Search, Quick Settings) always
-            // composites above normal `HWND_TOPMOST` windows. Pause instead so
-            // the System Cursor is restored, and resume when it is gone.
-            let should_pause = foreground.should_pause(self_elevated, snapshot.active);
-            if should_pause != input_paused {
-                input_paused = should_pause;
-                let message = if input_paused {
-                    WM_APP_PAUSE_INPUT
-                } else {
-                    WM_APP_RESUME_INPUT
-                };
-                let _ = PostMessageW(hwnd, message, WPARAM(0), LPARAM(0));
+            let dpi_invalidated = ctx.take_dpi_dirty();
+            if dpi_invalidated {
+                last_dpi = None;
             }
 
             let (mx, my) = ctx.mouse_position();
-            let changed = (mx, my) != last_position || last_snapshot != Some(snapshot);
+            let pointer_moved = (mx, my) != last_position;
+            let has_bursts = animator.has_bursts();
+            let changed = dpi_invalidated
+                || last_snapshot != Some(snapshot)
+                || (pointer_moved && position_change_needs_paint(snapshot.show_hand, has_bursts));
             let animating = snapshot.active
                 && if snapshot.show_hand {
                     animator.is_animating()
                 } else {
-                    animator.has_bursts()
+                    has_bursts
                 };
+
+            // Keep the Presentation Mode pill following the pointer across
+            // monitors even when Show Hand is off and no frame needs painting.
+            if overlay_active && pointer_moved && snapshot.presentation && !changed && !animating {
+                let monitor = MonitorFromPoint(POINT { x: mx, y: my }, MONITOR_DEFAULTTONEAREST);
+                if last_dpi.is_none_or(|(cached, _)| cached != monitor) {
+                    let previous = last_dpi;
+                    last_dpi = Some((monitor, monitor_dpi_scale(monitor)));
+                    if previous.is_some() {
+                        let _ = PostMessageW(
+                            hwnd,
+                            WM_APP_POINTER_MONITOR_CHANGED,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+                last_position = (mx, my);
+            }
 
             // Topmost on input happens at once, even when the paint is paced;
             // otherwise it is driven by `TopmostSchedule` (1 s idle cadence
             // plus bounded post-right-click follow-ups).
-            let overlay_active = snapshot.active && !input_paused;
             if overlay_active && force_topmost {
                 assert_topmost_and_record(hwnd, &mut topmost, now);
             }
@@ -538,39 +585,41 @@ fn run_render_thread(
                 snapshot.show_hand,
             );
 
-            let wnd_size = SIZE {
-                cx: CANVAS_SIZE as i32,
-                cy: CANVAS_SIZE as i32,
-            };
-            let src_pt = POINT { x: 0, y: 0 };
+            if should_present_frame(dirty.is_empty(), last_present_position.is_some()) {
+                let wnd_size = SIZE {
+                    cx: CANVAS_SIZE as i32,
+                    cy: CANVAS_SIZE as i32,
+                };
+                let src_pt = POINT { x: 0, y: 0 };
 
-            // Present only the dirty region when the window stayed put. While
-            // it moves, the whole window is presented: dirty presentation at a
-            // new position has not been proven artifact-free by hand yet.
-            let dirty_rect = RECT {
-                left: dirty.left(),
-                top: dirty.top(),
-                right: dirty.right(),
-                bottom: dirty.bottom(),
-            };
-            let info = UPDATELAYEREDWINDOWINFO {
-                cbSize: std::mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
-                hdcDst: resources.screen_dc,
-                pptDst: (&dst_pt) as *const POINT,
-                psize: (&wnd_size) as *const SIZE,
-                hdcSrc: resources.mem_dc,
-                pptSrc: (&src_pt) as *const POINT,
-                crKey: COLORREF(0),
-                pblend: (&blend) as *const BLENDFUNCTION,
-                dwFlags: ULW_ALPHA,
-                prcDirty: if position_changed || dirty.is_empty() {
-                    std::ptr::null()
-                } else {
-                    &dirty_rect
-                },
-            };
-            let _ = UpdateLayeredWindowIndirect(hwnd, &info);
-            last_present_position = Some((dst_pt.x, dst_pt.y));
+                // Present only the dirty region when the window stayed put. While
+                // it moves, the whole window is presented: dirty presentation at a
+                // new position has not been proven artifact-free by hand yet.
+                let dirty_rect = RECT {
+                    left: dirty.left(),
+                    top: dirty.top(),
+                    right: dirty.right(),
+                    bottom: dirty.bottom(),
+                };
+                let info = UPDATELAYEREDWINDOWINFO {
+                    cbSize: std::mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                    hdcDst: resources.screen_dc,
+                    pptDst: (&dst_pt) as *const POINT,
+                    psize: (&wnd_size) as *const SIZE,
+                    hdcSrc: resources.mem_dc,
+                    pptSrc: (&src_pt) as *const POINT,
+                    crKey: COLORREF(0),
+                    pblend: (&blend) as *const BLENDFUNCTION,
+                    dwFlags: ULW_ALPHA,
+                    prcDirty: if position_changed || dirty.is_empty() {
+                        std::ptr::null()
+                    } else {
+                        &dirty_rect
+                    },
+                };
+                let _ = UpdateLayeredWindowIndirect(hwnd, &info);
+                last_present_position = Some((dst_pt.x, dst_pt.y));
+            }
             if let Some(profiler) = &mut profiler {
                 // The frame's own cost: render plus present, not the loop
                 // interval (which would include the wait between frames).
@@ -832,5 +881,16 @@ mod tests {
             frame_decision(true, false, true, true),
             FrameDecision::Paint
         );
+    }
+
+    #[test]
+    fn hidden_hand_skips_pointer_move_paints_and_empty_presents() {
+        assert!(position_change_needs_paint(true, false));
+        assert!(position_change_needs_paint(false, true));
+        assert!(!position_change_needs_paint(false, false));
+
+        assert!(should_present_frame(false, true));
+        assert!(should_present_frame(true, false));
+        assert!(!should_present_frame(true, true));
     }
 }

@@ -2,14 +2,13 @@
 //! for the Settings dialog.
 
 use crate::platform::HOTKEYS_REGISTRY;
-use crate::theme::wide_text;
+use crate::theme::{is_font_family_available, ui_text_font_face, wide_text};
 use std::sync::OnceLock;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateFontW, DeleteObject, EnumFontFamiliesExW, GetDC, ReleaseDC, CLIP_DEFAULT_PRECIS,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY, FF_DONTCARE, FW_REGULAR, FW_SEMIBOLD, HFONT,
-    LOGFONTW, OUT_DEFAULT_PRECIS, TEXTMETRICW,
+    CreateFontW, DeleteObject, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DEFAULT_QUALITY, FF_DONTCARE, FW_REGULAR, FW_SEMIBOLD, HFONT, OUT_DEFAULT_PRECIS,
 };
 use windows::Win32::UI::Controls::TBS_NOTICKS;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -54,51 +53,13 @@ pub(crate) fn font_spec(role: FontRole, dpi: f32) -> (i32, i32) {
     (-(px * dpi).round() as i32, weight)
 }
 
-fn is_font_family_available(family: &str) -> bool {
-    unsafe extern "system" fn enum_proc(
-        _lpelfe: *const LOGFONTW,
-        _lpntme: *const TEXTMETRICW,
-        _font_type: u32,
-        lparam: LPARAM,
-    ) -> i32 {
-        let found = &mut *(lparam.0 as *mut bool);
-        *found = true;
-        0
-    }
-
-    unsafe {
-        let hdc = GetDC(None);
-        if hdc.is_invalid() {
-            return false;
-        }
-        let mut lf = LOGFONTW {
-            lfCharSet: DEFAULT_CHARSET,
-            ..Default::default()
-        };
-        for (dst, src) in lf.lfFaceName.iter_mut().zip(family.encode_utf16()) {
-            *dst = src;
-        }
-        let mut found = false;
-        EnumFontFamiliesExW(
-            hdc,
-            &lf,
-            Some(enum_proc),
-            LPARAM(&mut found as *mut bool as isize),
-            0,
-        );
-        let _ = ReleaseDC(None, hdc);
-        found
-    }
-}
-
 fn has_variable_display_font() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| is_font_family_available("Segoe UI Variable Display"))
 }
 
 fn has_variable_text_font() -> bool {
-    static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    *AVAILABLE.get_or_init(|| is_font_family_available("Segoe UI Variable Text"))
+    ui_text_font_face() == "Segoe UI Variable Text"
 }
 
 fn create_font_for_role(role: FontRole, dpi: f32) -> HFONT {
